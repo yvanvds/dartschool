@@ -21,3 +21,21 @@ captures, fixtures, tests, examples, issues, PRs, commit messages: read
   from a live answer, with the fakes of `test/fixtures/lvs/FAKES.md` and ids
   in 900000-999999; a new kind of fixture is registered in
   `lvsFixtureKinds`. `test/lvs_fixtures_guard_test.dart` checks them.
+
+## Workflow
+
+Read by the global `/work-issues` skill and its per-issue workers.
+
+- Integration branch: `main`.
+- Gates, as CI runs them: `dart format --output=none --set-exit-if-changed .`,
+  `dart analyze`, `dart test` (skips the `live` suite).
+- A worker never runs the live suite (`dart test -P live ...`): it sends real
+  messages from the real account. That run is the developer's step.
+
+### Parallel
+
+- max-lanes: 3
+- Setup (new lane, and every batch): `dart pub get`. Nothing is copied into a
+  lane: the unit suite runs on hand-written fixtures, and `credentials.yml`
+  stays in the main checkout on purpose.
+- Isolation: no network, credentials or shared ports in the default suite.

@@ -7,7 +7,9 @@
 // value would drop the attachments), the note's edit lock, the one write
 // (lvs_pupils/editPupilNotes), and its answer: not the short answer of a
 // save (showStartPage), but the notes of the category (renderPupilNotes,
-// seen live), where the note is listed under its new ID.
+// seen live), where the note is listed under its new ID. And its
+// attachments (#263): kept by an empty upload directory, files added by an
+// upload into it, removed by filesToDelete; the checks before any upload.
 //
 // The answers are the hand-written fixtures of test/fixtures/lvs/
 // (doc/lvs-privacy.md: never trimmed from a live answer): notes/
@@ -19,7 +21,7 @@
 // dialog's texts.
 //
 // The fake Smartschool fails the test on any request that is not one of
-// those of #259 to #261: a login above all.
+// those of #259 to #261 or the upload of a file (#263): a login above all.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -27,6 +29,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_smartschool/flutter_smartschool.dart';
 import 'package:flutter_smartschool/src/services/lvs_wire.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:xml/xml.dart';
 
@@ -163,10 +166,15 @@ typedef _Command = ({
   Map<String, String> params,
 });
 
-/// A Smartschool whose LVS answers the requests of #259 to #261 with
-/// [answers], by request: `notes` (getUserCatItems), `rights`
+/// A file the fake Smartschool took through its upload step (#263): the
+/// upload directory and the file's name.
+typedef _Uploaded = ({String directory, String name});
+
+/// A Smartschool whose LVS answers the requests of #259 to #261 and #263
+/// with [answers], by request: `notes` (getUserCatItems), `rights`
 /// (getCategories), `template` (getCatParams), `directory` (a new upload
-/// directory), `check` (checkItemEditor), `force` (forceMeAsEditor) and
+/// directory), `upload` (the upload of a file, `true` unless [answers]
+/// gives one), `check` (checkItemEditor), `force` (forceMeAsEditor) and
 /// `edit` (editPupilNotes). Any other request fails the test.
 class _Lvs implements HttpClientAdapter {
   _Lvs(this.answers);
@@ -191,6 +199,9 @@ class _Lvs implements HttpClientAdapter {
 
   /// How many upload directories it handed out.
   var directories = 0;
+
+  /// The files uploaded, in their order (#263).
+  final uploaded = <_Uploaded>[];
 
   @override
   Future<ResponseBody> fetch(
@@ -240,9 +251,17 @@ class _Lvs implements HttpClientAdapter {
     } else if (options.method == 'GET' &&
         uri.path == '/upload/api/v1/get-upload-directory') {
       request = 'directory';
+    } else if (options.method == 'POST' &&
+        uri.path == '/Upload/Upload/Index' &&
+        data is FormData) {
+      request = 'upload';
+      uploaded.add((
+        directory: data.fields.singleWhere((f) => f.key == 'uploadDir').value,
+        name: data.files.single.value.filename!,
+      ));
     }
     if (request == null) {
-      fail('Not a request of #259 to #261: ${options.method} $uri');
+      fail('Not a request of #259 to #261 or #263: ${options.method} $uri');
     }
     requests.add(request);
     if (request == 'directory' && !answers.containsKey('directory')) {
@@ -250,6 +269,9 @@ class _Lvs implements HttpClientAdapter {
         jsonEncode({'uploadDir': _directory(++directories)}),
         contentType: 'application/json',
       );
+    }
+    if (request == 'upload' && !answers.containsKey('upload')) {
+      return _answer('true', contentType: 'text/plain; charset=UTF-8');
     }
     final answer = answers[request];
     if (answer == null) fail('The test gave no answer to the $request');
@@ -370,6 +392,88 @@ Matcher _argumentError(String name, [String? text]) => isA<ArgumentError>()
 /// The requests of an edit that went out, with the one upload directory of
 /// the template's attachment field.
 const _editRequests = ['rights', 'template', 'directory', 'check', 'edit'];
+
+/// A file [name] that says "test", in a temporary folder of its own (so two
+/// files can have one name), deleted after the test (#263). Its path.
+String _file(String name) {
+  final dir = Directory.systemTemp.createTempSync('lvs_edit_note_');
+  addTearDown(() => dir.deleteSync(recursive: true));
+  return (File(p.join(dir.path, name))..writeAsStringSync('test')).path;
+}
+
+/// The attachment of the note's attachment field (category_edit.xml), and
+/// the one [_withSecondFile] adds.
+const _ownFile = 900801;
+const _ownFileName = 'testverslag.pdf';
+const _secondFile = 900802;
+const _secondFileName = 'testbijlage.txt';
+
+/// The note's attachment field (category_edit.xml) as the LVS holds it.
+const _ownFiles =
+    '{"$_ownFile":{"fileName":"$_ownFileName","fileMime":"application/pdf",'
+    '"fileHash":""}}';
+
+/// The second attachment, as the LVS holds it.
+const _secondFiles =
+    '{"$_secondFile":{"fileName":"$_secondFileName","fileMime":"text/plain",'
+    '"fileHash":""}}';
+
+/// [notes], a renderPupilNotes answer, with a second attachment in the
+/// note's attachment field.
+String _withSecondFile(String notes) {
+  final both = notes.replaceFirst(
+    _ownFiles,
+    '${_ownFiles.substring(0, _ownFiles.length - 1)},'
+    '${_secondFiles.substring(1)}',
+  );
+  expect(both, isNot(notes));
+  return both;
+}
+
+/// The template with its field of a type the library does not know (900609)
+/// made a second attachment field.
+final _twoAttachmentFields = _template.replaceFirst(
+  '<paramID>$_unknown</paramID>\n              <name>Testveld</name>\n'
+      '              <type>9</type>',
+  '<paramID>$_unknown</paramID>\n              <name>Testveld</name>\n'
+      '              <type>6</type>',
+);
+
+/// The note with its field of a type the library does not know made a
+/// second attachment field, which holds the second attachment.
+final _twoAttachmentNotes = _notes.replaceFirst(
+  '<paramID>$_unknown</paramID>\n'
+      '                    <type>9</type>\n'
+      '                    <val></val>\n'
+      '                    <title><![CDATA[Testveld]]></title>\n'
+      '                    <optionValue></optionValue>',
+  '<paramID>$_unknown</paramID>\n'
+      '                    <type>6</type>\n'
+      '                    <val></val>\n'
+      '                    <title><![CDATA[Testveld]]></title>\n'
+      '                    <optionValue><![CDATA[$_secondFiles]]></optionValue>',
+);
+
+/// The template with its attachment field made mandatory.
+final _mandatoryAttachment = _template.replaceFirst(
+  '<randomDir>zzzzzzzzzzzzzzzzzzz900607</randomDir>\n'
+      '              <tooltip></tooltip>\n'
+      '              <mandatory>0</mandatory>',
+  '<randomDir>zzzzzzzzzzzzzzzzzzz900607</randomDir>\n'
+      '              <tooltip></tooltip>\n'
+      '              <mandatory>1</mandatory>',
+);
+
+/// Whether the one edit [server] received is the edit of the allowlist of
+/// writes.
+bool _isAllowedEdit(_Lvs server) =>
+    LvsWire.writeOf(
+      'POST',
+      '/',
+      query: LvsWire.dispatcherQuery,
+      form: {'command': server.editCommands.single},
+    ) ==
+    LvsWire.editNote;
 
 void main() {
   forbidRealNetwork();
@@ -893,9 +997,16 @@ void main() {
           'template.fields[0] (type heading) is a heading',
         ),
         (
-          'an attachment',
+          'a text for an attachment field',
           {_attachment: LvsFieldValue.text('Testbijlage.pdf')},
-          'template.fields[6] (type attachment) takes files',
+          'template.fields[6] (type attachment) does not take an '
+              'LvsFieldValue.text',
+        ),
+        (
+          'attachments for a text (#263)',
+          {_text: LvsFieldValue.attachments()},
+          'template.fields[1] (type text) does not take an '
+              'LvsFieldValue.attachments',
         ),
         (
           'a blank mandatory rich text',
@@ -1032,6 +1143,296 @@ void main() {
       );
 
       expect(server.requests, ['rights', 'template', 'directory']);
+    });
+  });
+
+  group('editNote: attachments (#263)', () {
+    test('left out, or all kept: a new, empty upload directory, nothing '
+        'uploaded and nothing in filesToDelete: the note keeps its '
+        'attachments', () async {
+      for (final values in <Map<int, LvsFieldValue>>[
+        const {},
+        {
+          _attachment: LvsFieldValue.attachments(keep: [_ownFile]),
+        },
+      ]) {
+        final (server, lvs, note) = await _serve();
+
+        await _edit(lvs, note, values: values);
+
+        expect(server.requests, _editRequests);
+        expect(server.uploaded, isEmpty);
+        expect(_variableData(server)['$_attachment'], _directory(1));
+        final params = _editParams(server);
+        expect(params['filesToDelete'], '{}');
+        expect(params['filesToCopy'], '{}');
+      }
+    });
+
+    test("a file added, the attachment kept: uploaded into the field's new "
+        'directory before the lock, nothing deleted; by the allowlist of '
+        'writes', () async {
+      final (server, lvs, note) = await _serve();
+
+      await _edit(
+        lvs,
+        note,
+        values: {
+          _attachment: LvsFieldValue.attachments(
+            keep: [_ownFile],
+            add: [_file('bijlage.txt')],
+          ),
+        },
+      );
+
+      expect(server.requests, [
+        'rights',
+        'template',
+        'directory',
+        'upload',
+        'check',
+        'edit',
+      ]);
+      expect(server.uploaded, [
+        (directory: _directory(1), name: 'bijlage.txt'),
+      ]);
+      expect(_variableData(server)['$_attachment'], _directory(1));
+      expect(_editParams(server)['filesToDelete'], '{}');
+      expect(_isAllowedEdit(server), isTrue);
+    });
+
+    test('an attachment removed: in filesToDelete by its ID, with its name as '
+        'the note holds it; the one kept is not; by the allowlist of '
+        'writes', () async {
+      final (server, lvs, _) = await _serve();
+      final note = await _read(server, lvs, _withSecondFile(_notes));
+      expect(note.fields[6].attachments.map((a) => a.id), [
+        _ownFile,
+        _secondFile,
+      ]);
+
+      await _edit(
+        lvs,
+        note,
+        values: {
+          _attachment: LvsFieldValue.attachments(keep: [_secondFile]),
+        },
+      );
+
+      expect(server.uploaded, isEmpty);
+      expect(_variableData(server)['$_attachment'], _directory(1));
+      final params = _editParams(server);
+      expect(jsonDecode(params['filesToDelete']!), {'$_ownFile': _ownFileName});
+      expect(params['filesToCopy'], '{}');
+      expect(_isAllowedEdit(server), isTrue);
+    });
+
+    test('all removed, or replaced by files: every attachment of the field in '
+        'filesToDelete, the new files uploaded', () async {
+      for (final (value, uploaded) in <(LvsFieldValue, List<String>)>[
+        (LvsFieldValue.attachments(), const []),
+        (LvsFieldValue.files(const []), const []),
+        (LvsFieldValue.files([_file('bijlage.txt')]), const ['bijlage.txt']),
+      ]) {
+        final (server, lvs, _) = await _serve();
+        final note = await _read(server, lvs, _withSecondFile(_notes));
+
+        await _edit(lvs, note, values: {_attachment: value});
+
+        expect(server.uploaded.map((u) => u.name), uploaded);
+        expect(_variableData(server)['$_attachment'], _directory(1));
+        expect(jsonDecode(_editParams(server)['filesToDelete']!), {
+          '$_ownFile': _ownFileName,
+          '$_secondFile': _secondFileName,
+        });
+      }
+    });
+
+    test('two attachment fields: each its own directory and files, and the '
+        'removals of both in one filesToDelete', () async {
+      expect(_twoAttachmentFields, isNot(_template));
+      expect(_twoAttachmentNotes, isNot(_notes));
+      final (server, lvs, _) = await _serve({
+        'template': _xml(_twoAttachmentFields),
+      });
+      final note = await _read(server, lvs, _twoAttachmentNotes);
+
+      await _edit(
+        lvs,
+        note,
+        values: {
+          _attachment: LvsFieldValue.files([_file('verslag.pdf')]),
+          _unknown: LvsFieldValue.attachments(),
+        },
+      );
+
+      expect(server.requests, [
+        'rights',
+        'template',
+        'directory',
+        'upload',
+        'directory',
+        'check',
+        'edit',
+      ]);
+      expect(server.uploaded, [
+        (directory: _directory(1), name: 'verslag.pdf'),
+      ]);
+      final data = _variableData(server);
+      expect(data['$_attachment'], _directory(1));
+      expect(data['$_unknown'], _directory(2));
+      expect(jsonDecode(_editParams(server)['filesToDelete']!), {
+        '$_ownFile': _ownFileName,
+        '$_secondFile': _secondFileName,
+      });
+    });
+
+    test("an attachment to keep that is not the note's in that field, a file "
+        'name Smartschool does not allow, two files of one name: an '
+        'ArgumentError, before any upload', () async {
+      final file = _file('bijlage.txt');
+      const where = 'template.fields[6] (type attachment)';
+      const notOwn =
+          "values holds an attachment to keep for $where that is not one of "
+          "the note's attachments there";
+      final cases = <(String, String, String, Map<int, LvsFieldValue>, String)>[
+        (
+          "another field's attachment",
+          _twoAttachmentFields,
+          _twoAttachmentNotes,
+          {
+            _attachment: LvsFieldValue.attachments(keep: [_secondFile]),
+          },
+          notOwn,
+        ),
+        (
+          'an ID the note has no attachment of',
+          _template,
+          _notes,
+          {
+            _attachment: LvsFieldValue.attachments(keep: [900899]),
+          },
+          notOwn,
+        ),
+        (
+          'a name that starts with a dot',
+          _template,
+          _notes,
+          {
+            _attachment: LvsFieldValue.attachments(
+              keep: [_ownFile],
+              add: [p.join(p.dirname(file), '.bijlage.txt')],
+            ),
+          },
+          'File 0 of the value for $where has a name Smartschool does not '
+              'allow',
+        ),
+        (
+          'a path that names no file',
+          _template,
+          _notes,
+          {
+            _attachment: LvsFieldValue.files([
+              file,
+              p.join(p.dirname(file), 'verslag.pdf'),
+            ]),
+          },
+          'File 1 of the value for $where names no file',
+        ),
+        (
+          'two files of one name',
+          _template,
+          _notes,
+          {
+            _attachment: LvsFieldValue.files([file, _file('bijlage.txt')]),
+          },
+          'File 1 of the value for $where has the name of an earlier file',
+        ),
+      ];
+      for (final (why, template, notes, values, text) in cases) {
+        final (server, lvs, _) = await _serve({'template': _xml(template)});
+        final note = await _read(server, lvs, notes);
+
+        await expectLater(
+          _edit(lvs, note, values: values),
+          throwsA(_argumentError('values', text)),
+          reason: why,
+        );
+        expect(server.requests, ['rights', 'template'], reason: why);
+        expect(server.uploaded, isEmpty, reason: why);
+      }
+    });
+
+    test('a mandatory attachment field: all removed with none added is '
+        'refused; one kept, or one added, is edited', () async {
+      expect(_mandatoryAttachment, isNot(_template));
+      final (server, lvs, note) = await _serve({
+        'template': _xml(_mandatoryAttachment),
+      });
+
+      await expectLater(
+        _edit(lvs, note, values: {_attachment: LvsFieldValue.attachments()}),
+        throwsA(
+          _argumentError(
+            'values',
+            'template.fields[6] (type attachment) is mandatory and its value '
+                'holds no file',
+          ),
+        ),
+      );
+      expect(server.requests, ['rights', 'template']);
+
+      for (final value in [
+        LvsFieldValue.attachments(keep: [_ownFile]),
+        LvsFieldValue.files([_file('bijlage.txt')]),
+      ]) {
+        final (other, lvs2, note2) = await _serve({
+          'template': _xml(_mandatoryAttachment),
+        });
+        await _edit(lvs2, note2, values: {_attachment: value});
+        expect(other.requests.last, 'edit');
+      }
+    });
+
+    test('an upload Smartschool does not take stops the edit: a '
+        'SmartschoolAttachmentUploadError that names the file by its place, '
+        'before the lock and the edit', () async {
+      final (server, lvs, note) = await _serve({
+        'upload': () =>
+            _answer('false', contentType: 'text/plain; charset=UTF-8'),
+      });
+
+      await expectLater(
+        _edit(
+          lvs,
+          note,
+          values: {
+            _attachment: LvsFieldValue.attachments(
+              keep: [_ownFile],
+              add: [_file('bijlage.txt')],
+            ),
+          },
+        ),
+        throwsA(
+          isA<SmartschoolAttachmentUploadError>()
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains(
+                    'did not take file 0 of the value for '
+                    'template.fields[6] (type attachment)',
+                  ),
+                  contains('the note was not edited'),
+                  _quotesNothing,
+                  isNot(contains('bijlage')),
+                ),
+              )
+              .having((e) => e.fileName, 'fileName', 'bijlage.txt'),
+        ),
+      );
+
+      expect(server.requests, ['rights', 'template', 'directory', 'upload']);
     });
   });
 

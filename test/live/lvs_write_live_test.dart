@@ -15,8 +15,12 @@
 // field is kept, and deletes it by its current ID the same way. #262: the
 // tearDowns delete the run's notes with LvsService.deleteNote, each as the
 // category lists it (its current ID, its rights), and read the category
-// again to check that they are gone. The writes of #263 add their checks
-// here the same way.
+// again to check that they are gone. #263 writes a third note, with one
+// attachment (a small text file that says "test", named after the run), in
+// a category whose template has an attachment field, and edits it three
+// times: keeping the attachment, replacing it by a second file, removing
+// it; it reads the note back after each step (counts, and whether the names
+// are the run's files: bools), and deletes it the same way.
 //
 // **Opt-in twice**: local and on demand only, as messages_live_test.dart
 // (see there and dart_test.yaml), and only with the test pupil named in the
@@ -37,13 +41,16 @@
 @Tags(['live'])
 library;
 
+import 'dart:io';
+
 import 'package:flutter_smartschool/flutter_smartschool.dart';
 import 'package:flutter_smartschool/src/services/lvs_wire.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'support/live_client.dart';
 import 'support/live_run.dart';
-import 'support/live_wire_guard.dart' show liveLvsNotePrefix;
+import 'support/live_wire_guard.dart' show liveFilePrefix, liveLvsNotePrefix;
 import 'support/lvs_write_pupil.dart';
 
 void main() {
@@ -327,6 +334,124 @@ void main() {
         }
         expect(run.guard.violations, isEmpty);
       });
+
+      // #263: a note of the run with one attachment, then three edits of it:
+      // the attachment kept, replaced by a second file, removed. Read back
+      // after each step: counts, and whether the IDs and names are those of
+      // the run's own files (bools; no name is printed). Deleted in a
+      // tearDown by its current ID, which also runs when the test fails.
+      test('a note with an attachment; edits keep it, replace it with another '
+          'file and remove it (#263)', () async {
+        final found = await lvs.searchPupils(pupil!.search);
+        expect(found.length, 1);
+        final pupilId = found.single.pupilId;
+        final classId = pupil.classId;
+        expect(run.guard.lvsWriteTarget?.pupilId == pupilId, isTrue);
+
+        final (categoryId, template, paramId) = await _attachmentTemplate(
+          lvs,
+          classId,
+        );
+        final values = _valuesFor(template);
+        addTearDown(
+          () => _deleteRunNotes(
+            run,
+            lvs,
+            pupilId: pupilId,
+            classId: classId,
+            categoryId: categoryId,
+          ),
+        );
+        // The run's files: small text files that say "test".
+        final folder = Directory.systemTemp.createTempSync('dartschool_lvs_');
+        addTearDown(() => folder.deleteSync(recursive: true));
+        String file(String name) =>
+            (File(p.join(folder.path, name))..writeAsStringSync('test')).path;
+        final firstName = '$liveFilePrefix${run.tag}.txt';
+        final secondName = '$liveFilePrefix${run.tag}-2.txt';
+        final first = file(firstName);
+        final second = file(secondName);
+
+        final editsBefore = run.guard.lvsNoteEdits;
+        final added = await lvs.addNote(
+          pupilId: pupilId,
+          classId: classId,
+          categoryId: categoryId,
+          title: '$liveLvsNotePrefix ${run.tag} attachments',
+          values: {
+            for (final MapEntry(:key, :value) in values.entries)
+              key: value.value,
+            paramId: LvsFieldValue.files([first]),
+          },
+          day: _noteDay(),
+        );
+        Future<LvsNote> read(int id) async {
+          final notes = await lvs.getNotes(
+            pupilId: pupilId,
+            classId: classId,
+            categoryId: categoryId,
+          );
+          final listed = notes.where((n) => n.id == id).toList();
+          expect(listed.length, 1);
+          return listed.single;
+        }
+
+        List<LvsAttachment> filesOf(LvsNote note) => [
+          for (final field in note.fields)
+            if (field.paramId == paramId) ...field.attachments,
+        ];
+        Future<LvsNote> edit(LvsNote note, LvsFieldValue files) async {
+          final ref = await lvs.editNote(
+            pupilId: pupilId,
+            classId: classId,
+            note: note,
+            values: {paramId: files},
+          );
+          expect(ref.noteId == note.id, isFalse);
+          expect(run.guard.lvsNotesWritten.contains(ref.noteId), isTrue);
+          return read(ref.noteId);
+        }
+
+        // Added: the one file of the run.
+        var note = await read(added.noteId);
+        var files = filesOf(note);
+        expect(files.length, 1);
+        expect(files.single.name == firstName, isTrue);
+        final firstId = files.single.id;
+
+        // Kept: the same file, by the same ID.
+        note = await edit(note, LvsFieldValue.attachments(keep: [firstId]));
+        files = filesOf(note);
+        expect(files.length, 1);
+        expect(files.single.id == firstId, isTrue);
+        expect(files.single.name == firstName, isTrue);
+
+        // Replaced: the first removed, the second added.
+        note = await edit(note, LvsFieldValue.attachments(add: [second]));
+        files = filesOf(note);
+        expect(files.length, 1);
+        expect(files.single.name == secondName, isTrue);
+        expect(files.single.id == firstId, isFalse);
+
+        // Removed: none left.
+        note = await edit(note, LvsFieldValue.attachments());
+        expect(filesOf(note).length, 0);
+        // The other fields as sent with the note.
+        for (final (i, field) in template.fields.indexed) {
+          final sent = values[field.paramId];
+          if (sent == null) continue;
+          final now = note.fields.where((f) => f.paramId == field.paramId);
+          expect(now.length, 1, reason: 'template.fields[$i]');
+          expect(
+            sent.matches(now.single),
+            isTrue,
+            reason: 'template.fields[$i] (type ${field.type.name})',
+          );
+        }
+
+        expect(run.guard.lvsNoteEdits - editsBefore, 3);
+        expect(run.guard.violations, isEmpty);
+      });
     },
   );
 }
@@ -391,6 +516,48 @@ Future<(int, LvsNoteTemplate)> _richestTemplate(
     fail(
       'No category the account may write in for the test pupil\'s class '
       'has a template the live check can fill.',
+    );
+  }
+  return best;
+}
+
+/// The category the account may write in for a pupil of [classId] whose
+/// template has an attachment field that is not mandatory (#263), with no
+/// mandatory field the library cannot fill, as [_richestTemplate] picks:
+/// the one whose other fields take values of the most types, among the
+/// first [_maxTemplates] such categories that are neither a folder nor
+/// hidden. Its ID, its template and the param ID of its first such
+/// attachment field; the test fails when there is none.
+Future<(int, LvsNoteTemplate, int)> _attachmentTemplate(
+  LvsService lvs,
+  int classId,
+) async {
+  final rights = await lvs.getCategoryRights();
+  final candidates = rights
+      .writableIn(classId)
+      .where((c) => !c.isTitle && !c.isHidden)
+      .take(_maxTemplates);
+  (int, LvsNoteTemplate, int)? best;
+  var most = -1;
+  for (final category in candidates) {
+    final template = await lvs.getNoteTemplate(categoryId: category.id);
+    if (!_fillable(template)) continue;
+    final attachment = template.fields
+        .where((f) => f.type == LvsNoteFieldType.attachment && !f.isMandatory)
+        .firstOrNull;
+    if (attachment == null) continue;
+    final types = _typesOf(_valuesFor(template), template).length;
+    if (types > most) {
+      best = (category.id, template, attachment.paramId);
+      most = types;
+    }
+    if (most == _valueTypes.length) break;
+  }
+  if (best == null) {
+    fail(
+      'No category the account may write in for the test pupil\'s class '
+      'has a template with an attachment field that the live check can '
+      'fill.',
     );
   }
   return best;

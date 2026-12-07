@@ -23,17 +23,20 @@ import 'lvs_time.dart';
 /// - [LvsFieldValue.option]: one option ([LvsNoteFieldType.radio],
 ///   [LvsNoteFieldType.select]), by its [LvsFieldOption.id];
 /// - [LvsFieldValue.options]: options ([LvsNoteFieldType.checkbox]);
-/// - [LvsFieldValue.date]: a day ([LvsNoteFieldType.date]).
+/// - [LvsFieldValue.date]: a day ([LvsNoteFieldType.date]);
+/// - [LvsFieldValue.files]: files to attach ([LvsNoteFieldType.attachment],
+///   #263);
+/// - [LvsFieldValue.attachments]: the attachments of an edited note to keep,
+///   and files to add ([LvsNoteFieldType.attachment], #263).
 ///
 /// A heading ([LvsNoteFieldType.heading]) takes no value, nor does a type the
-/// library does not know. Attachments ([LvsNoteFieldType.attachment]) take
-/// files, which the library does not upload yet (#263): leave such a field
-/// out, and a new note has no attachments there, an edited note keeps its
-/// own.
+/// library does not know. An attachment field left out holds no attachments
+/// on a new note, and keeps the note's own on an edit.
 ///
 /// `LvsService.addNote` and `editNote` check each value against its field
-/// before they send anything: the type, and that an option is one of the
-/// field's.
+/// before they send anything: the type, that an option is one of the
+/// field's, and that the files exist, under names Smartschool allows, and
+/// that the attachments to keep are the note's.
 final class LvsFieldValue {
   const LvsFieldValue._(
     this._kind,
@@ -41,8 +44,12 @@ final class LvsFieldValue {
     this._wire, {
     String? text,
     List<int> optionIds = const [],
+    List<int> keep = const [],
+    List<String> files = const [],
   }) : _text = text,
-       _optionIds = optionIds;
+       _optionIds = optionIds,
+       _keep = keep,
+       _files = files;
 
   /// A text, for a field of type [LvsNoteFieldType.text]: sent as it is.
   factory LvsFieldValue.text(String text) =>
@@ -113,14 +120,81 @@ final class LvsFieldValue {
     return LvsFieldValue._('date', const {LvsNoteFieldType.date}, '$seconds');
   }
 
+  /// Files, for a field of type [LvsNoteFieldType.attachment] (#263): the
+  /// files at [paths], in their order, each uploaded under the last segment
+  /// of its path as its name. After the write, the field holds these files,
+  /// and only these:
+  ///
+  /// - on a new note (`LvsService.addNote`): its attachments there;
+  /// - on an edit (`LvsService.editNote`): they replace the note's own
+  ///   attachments of the field, which are removed. To keep some, give
+  ///   [LvsFieldValue.attachments]; to keep them all, leave the field out.
+  ///
+  /// The same as `LvsFieldValue.attachments(add: paths)`. Empty: no files
+  /// (on an edit, the field's attachments removed).
+  ///
+  /// The library uploads them into a new upload directory of Smartschool
+  /// (`SmartschoolUploader`, as Intradesk and the Lesfiches do), one per
+  /// field per write, and sends that directory as the field's value. Before
+  /// anything is sent, `addNote` and `editNote` check that each file exists
+  /// and has a name Smartschool allows (not one of `/ : * ? " \ < > |`, no
+  /// dot at its start or end), and that no two files of the field have the
+  /// same name: an [ArgumentError].
+  factory LvsFieldValue.files(Iterable<String> paths) =>
+      LvsFieldValue._attachments('files', const [], paths);
+
+  /// The attachments of a field of type [LvsNoteFieldType.attachment] after
+  /// an edit (`LvsService.editNote`, #263): the note's own of [keep], by
+  /// their [LvsAttachment.id] (each once), and the files at [add], uploaded
+  /// as [LvsFieldValue.files] uploads them. **The note's attachments of the
+  /// field that [keep] leaves out are removed** (sent in the edit's
+  /// `filesToDelete`). `LvsFieldValue.attachments()`: none, every attachment
+  /// of the field removed.
+  ///
+  /// Every ID of [keep] must be an attachment of the note in that field
+  /// (`LvsNoteField.attachments` of the note given to `editNote`): an
+  /// [ArgumentError] otherwise, before anything is sent. A new note has no
+  /// attachments to keep: `addNote` refuses a [keep] that is not empty.
+  ///
+  /// An ID that is not positive is an [ArgumentError].
+  factory LvsFieldValue.attachments({
+    Iterable<int> keep = const [],
+    Iterable<String> add = const [],
+  }) => LvsFieldValue._attachments('attachments', keep, add);
+
+  /// The value of [LvsFieldValue.files] and [LvsFieldValue.attachments],
+  /// made by the constructor [kind]. Its `variableData` value is the upload
+  /// directory, which `LvsService` asks for when it writes.
+  factory LvsFieldValue._attachments(
+    String kind,
+    Iterable<int> keep,
+    Iterable<String> add,
+  ) {
+    final ids = <int>[];
+    for (final id in keep) {
+      if (id <= 0) {
+        throw ArgumentError('An attachment ID must be positive.', 'keep');
+      }
+      if (!ids.contains(id)) ids.add(id);
+    }
+    return LvsFieldValue._(
+      kind,
+      const {LvsNoteFieldType.attachment},
+      '',
+      keep: List.unmodifiable(ids),
+      files: List.unmodifiable(add),
+    );
+  }
+
   /// The constructor's name, for messages: `text`, `richText`, `option`,
-  /// `options` or `date`.
+  /// `options`, `date`, `files` or `attachments`.
   final String _kind;
 
   /// The types of field it is for.
   final Set<LvsNoteFieldType> _types;
 
-  /// The value as the LVS takes it in `variableData`.
+  /// The value as the LVS takes it in `variableData`; `""` for files and
+  /// attachments, whose value is the upload directory of the write.
   final String _wire;
 
   /// The text or the HTML of a text or a rich text; `null` for the others.
@@ -128,6 +202,14 @@ final class LvsFieldValue {
 
   /// The option IDs of an option or options; empty for the others.
   final List<int> _optionIds;
+
+  /// The IDs of the attachments to keep of attachments; empty for the
+  /// others.
+  final List<int> _keep;
+
+  /// The paths of the files to upload of files and attachments; empty for
+  /// the others.
+  final List<String> _files;
 
   static void _checkOptionId(int id, String name) {
     if (id <= 0) throw ArgumentError('An option ID must be positive.', name);
@@ -188,13 +270,17 @@ class LvsNoteRef {
 /// The parts of [value] that `LvsService` checks and sends: the name of its
 /// constructor (`kind`, for messages), the field types it is for, the value
 /// as `variableData` holds it (`wire`), the text or HTML of a text or a
-/// rich text, and the option IDs of an option or options.
+/// rich text, the option IDs of an option or options, and the attachments
+/// to keep (`keep`, by ID) and the paths of the files to upload (`files`)
+/// of files and attachments (#263).
 ({
   String kind,
   Set<LvsNoteFieldType> types,
   String wire,
   String? text,
   List<int> optionIds,
+  List<int> keep,
+  List<String> files,
 })
 lvsFieldValueParts(LvsFieldValue value) => (
   kind: value._kind,
@@ -202,6 +288,8 @@ lvsFieldValueParts(LvsFieldValue value) => (
   wire: value._wire,
   text: value._text,
   optionIds: value._optionIds,
+  keep: value._keep,
+  files: value._files,
 );
 
 /// The value of [field], a field of a note as the LVS answered it (#161),
@@ -221,7 +309,8 @@ lvsFieldValueParts(LvsFieldValue value) => (
 /// Throws a [StateError] for a heading, an attachment field and a type the
 /// library does not know: they are not sent this way (`LvsService.editNote`
 /// leaves a heading out, sends a new upload directory for an attachment
-/// field, and refuses a value of an unknown type).
+/// field, which keeps its attachments, #263, and refuses a value of an
+/// unknown type).
 String? lvsWireValueOfField(LvsNoteField field) {
   String? orNull(String value) => value.isEmpty ? null : value;
   switch (field.type) {

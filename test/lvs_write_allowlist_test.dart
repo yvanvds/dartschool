@@ -8,8 +8,10 @@
 // a write as a read. The list keeps a write to one note of one pupil: no
 // other pupils (`bulkPupils` `[]`), no assignees (`fixedData` `{"title",
 // "assignees": []}`), `itemID` `0` for a new note, `bulkEdit` `0` for an
-// edit, `itemType` `1` (a pupil's note) for a delete, and IDs that are IDs.
-// Anything else is refused before it is sent, with an error that names no
+// edit, `itemType` `1` (a pupil's note) for a delete, and IDs that are IDs;
+// no attachments of another note (`filesToCopy` `{}`, and `filesToDelete`
+// `{}` on a save), and on an edit the attachments it removes as
+// `{"<file id>": "<file name>"}` (#263). Anything else is refused before it is sent, with an error that names no
 // value. An allowed write goes out once: not again after logging in.
 //
 // The IDs are fakes of the reserved range (test/fixtures/lvs/FAKES.md).
@@ -203,6 +205,31 @@ void main() {
       ]);
     });
 
+    test('an edit that removes attachments, by their IDs and names, is on it '
+        '(#263)', () {
+      for (final files in [
+        '{}',
+        '{"900801":"Testbijlage.pdf"}',
+        '{"900801":"Testbijlage.pdf","900802":"Testverslag.pdf"}',
+      ]) {
+        expect(
+          LvsWire.writeOf(
+            'POST',
+            '/',
+            query: LvsWire.dispatcherQuery,
+            form: {
+              'command': _command(LvsWire.editNote, {
+                ..._edit,
+                'filesToDelete': files,
+              }),
+            },
+          ),
+          same(LvsWire.editNote),
+          reason: files,
+        );
+      }
+    });
+
     test('no read is a write', () {
       for (final read in LvsWire.reads) {
         final command = read.command;
@@ -313,6 +340,55 @@ void main() {
         ('no itemType', LvsWire.deleteNote, _without(_delete, 'itemType')),
         ('no catID', LvsWire.deleteNote, _without(_delete, 'catID')),
         ('itemID', LvsWire.deleteNote, {..._delete, 'itemID': 'all'}),
+        // Attachments of another note copied or deleted by a save; copied by
+        // an edit; deleted by an edit not as {"<file id>": "<file name>"}
+        // (#263).
+        (
+          'filesToDelete',
+          LvsWire.saveNote,
+          {..._save, 'filesToDelete': '{"900801":"Testbijlage.pdf"}'},
+        ),
+        (
+          'no filesToDelete',
+          LvsWire.saveNote,
+          _without(_save, 'filesToDelete'),
+        ),
+        (
+          'filesToCopy',
+          LvsWire.saveNote,
+          {..._save, 'filesToCopy': '{"900801":"Testbijlage.pdf"}'},
+        ),
+        (
+          'filesToCopy',
+          LvsWire.editNote,
+          {..._edit, 'filesToCopy': '{"900801":"Testbijlage.pdf"}'},
+        ),
+        ('no filesToCopy', LvsWire.editNote, _without(_edit, 'filesToCopy')),
+        (
+          'filesToDelete not JSON',
+          LvsWire.editNote,
+          {..._edit, 'filesToDelete': 'Testbijlage.pdf'},
+        ),
+        (
+          'filesToDelete as a list',
+          LvsWire.editNote,
+          {..._edit, 'filesToDelete': '["900801"]'},
+        ),
+        (
+          'filesToDelete by a name',
+          LvsWire.editNote,
+          {..._edit, 'filesToDelete': '{"Testbijlage.pdf":"900801"}'},
+        ),
+        (
+          'filesToDelete without a name',
+          LvsWire.editNote,
+          {..._edit, 'filesToDelete': '{"900801":900801}'},
+        ),
+        (
+          'no filesToDelete',
+          LvsWire.editNote,
+          _without(_edit, 'filesToDelete'),
+        ),
       ];
       for (final (why, write, params) in refused) {
         await expectLater(

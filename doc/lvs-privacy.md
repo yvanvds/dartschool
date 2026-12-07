@@ -97,7 +97,10 @@ account, 2026-12-04). So on top of the rules above:
   no assignees, `refreshPupilNotes` `0`), at most a few per run, and the edit
   and delete of a note the run wrote, by the ID the LVS answered last (every
   edit gives a note a new ID, #261), and the check and take-over of the edit
-  lock of such a note (`checkItemEditor`, `forceMeAsEditor`).
+  lock of such a note (`checkItemEditor`, `forceMeAsEditor`). The files of a
+  note (#263) go into an upload directory the guard handed out, which the
+  save or the edit takes (once), and an edit removes only files the live
+  suite made (`filesToDelete`) and copies none (`filesToCopy` `{}`).
   `test/live/live_wire_guard_test.dart` checks it.
 - **Every note a run writes is deleted at the end of the run**, in a
   `tearDown` that also runs when a test failed, and the test reads the

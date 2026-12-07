@@ -699,14 +699,21 @@ final class LvsWire {
   /// The save of a new note for one pupil (#260): the dispatcher's
   /// `lvs_pupils/savePupilNotes`, with `itemID` `0` (a new note), no other
   /// pupils (`bulkPupils` `[]`) and no assignees, for a pupil, a class and
-  /// a category by their IDs.
+  /// a category by their IDs; and no attachments of another note to copy or
+  /// delete (`filesToCopy`, `filesToDelete` `{}`, #263: its own files go in
+  /// `variableData`, as upload directories).
   static const saveNote = LvsWrite(
     what: 'the save of a new note',
     command: LvsCommand(
       subsystem: 'lvs_pupils',
       action: 'savePupilNotes',
       params: _noteParams,
-      fixedParams: {'itemID': '0', 'bulkPupils': '[]'},
+      fixedParams: {
+        'itemID': '0',
+        'bulkPupils': '[]',
+        'filesToDelete': '{}',
+        'filesToCopy': '{}',
+      },
       checkedParams: {
         'userID': _isId,
         'groupID': _isId,
@@ -720,19 +727,22 @@ final class LvsWire {
   /// with the params of [saveNote], the note's ID in `itemID`, and `bulkEdit`
   /// `0`, the web client's default: its `1` ("save for every pupil" of a
   /// note written for several) would change the other pupils' notes too.
+  /// The attachments it removes are in `filesToDelete`, a JSON object of
+  /// file IDs and names (#263); it copies none (`filesToCopy` `{}`).
   static const editNote = LvsWrite(
     what: 'the edit of a note',
     command: LvsCommand(
       subsystem: 'lvs_pupils',
       action: 'editPupilNotes',
       params: _noteParams,
-      fixedParams: {'bulkEdit': '0', 'bulkPupils': '[]'},
+      fixedParams: {'bulkEdit': '0', 'bulkPupils': '[]', 'filesToCopy': '{}'},
       checkedParams: {
         'itemID': _isId,
         'userID': _isId,
         'groupID': _isId,
         'catID': _isId,
         'fixedData': _withoutAssignees,
+        'filesToDelete': _isFileList,
       },
     ),
   );
@@ -826,6 +836,26 @@ final class LvsWire {
     if (data is! Map || data.length != 2) return false;
     final assignees = data['assignees'];
     return data['title'] is String && assignees is List && assignees.isEmpty;
+  }
+
+  /// Whether [value], the `filesToDelete` of an edit of a note (#263), is a
+  /// JSON object of file IDs (positive, in digits) to their names (texts):
+  /// `{"<file id>": "<file name>"}`, as the web client sends it; `{}` for
+  /// none.
+  static bool _isFileList(String value) {
+    final Object? data;
+    try {
+      data = jsonDecode(value);
+    } on FormatException {
+      return false;
+    }
+    return data is Map &&
+        data.entries.every(
+          (file) =>
+              file.key is String &&
+              _isId(file.key as String) &&
+              file.value is String,
+        );
   }
 
   /// Sends a GET of [path] with [query], when it is one of [reads], with the

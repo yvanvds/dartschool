@@ -5751,6 +5751,186 @@ void main() {
       expect(other.log, isEmpty);
     });
 
+    test('a save and an edit take the upload directories in their '
+        'variableData, handed out through the guard, each once; no upload '
+        'into one after (#263)', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, guard) = await _lvsWriteRun(server);
+      final dio = _dio(server, guard);
+      Future<void> refused(Future<Object?> write) =>
+          expectLater(write, throwsA(isA<DioException>()));
+      Future<String> directory() async {
+        final answer = await dio.get<String>(
+          '/upload/api/v1/get-upload-directory',
+        );
+        return (jsonDecode(answer.data!) as Map)['uploadDir'] as String;
+      }
+
+      Future<Response<String>> upload(String dir) => dio.post<String>(
+        '/Upload/Upload/Index',
+        data: FormData.fromMap({
+          'file': MultipartFile.fromString(
+            'test',
+            filename: '$liveFilePrefix$_tag.txt',
+          ),
+          'uploadDir': dir,
+        }),
+      );
+      Map<String, String> withFiles(
+        Map<String, String> params,
+        Map<String, String> data,
+      ) => {...params, 'variableData': jsonEncode(data)};
+
+      // A save with a file: uploaded into a directory handed out, which the
+      // save takes.
+      final saved = await directory();
+      await upload(saved);
+      await _lvsPost(
+        server,
+        guard,
+        _lvsSaveCommand(
+          withFiles(_lvsNote(), {'900601': 'Testnotitie.', '900607': saved}),
+        ),
+      );
+      // Taken: no upload into it, and no other write with it.
+      await refused(upload(saved));
+      await refused(
+        _lvsPost(
+          server,
+          guard,
+          _lvsEditCommand(withFiles(_lvsEdit(900321), {'900607': saved})),
+        ),
+      );
+      // An edit with a new, empty directory (the attachments kept).
+      final kept = await directory();
+      await _lvsPost(
+        server,
+        guard,
+        _lvsEditCommand(withFiles(_lvsEdit(900321), {'900607': kept})),
+      );
+      // A directory not handed out through the guard, one directory for two
+      // fields, a variableData that is not an object of texts.
+      final twice = await directory();
+      for (final data in [
+        jsonEncode({'900607': '${'0' * 24}900999'}),
+        jsonEncode({'900607': twice, '900609': twice}),
+        jsonEncode([twice]),
+        jsonEncode({'900607': 900999}),
+      ]) {
+        await refused(
+          _lvsPost(
+            server,
+            guard,
+            _lvsEditCommand({..._lvsEdit(900322), 'variableData': data}),
+          ),
+        );
+      }
+      // Not taken by the refused writes: an upload into it still goes out.
+      await upload(twice);
+
+      expect(guard.lvsNoteSaves, 1);
+      expect(guard.lvsNoteEdits, 1);
+      expect(guard.lvsNotesWritten, {900322});
+      expect(server.log.where((line) => line.startsWith('POST')).toList(), [
+        'POST /Upload/Upload/Index',
+        'POST /?module=LVS&file=dispatcher',
+        'POST /?module=LVS&file=dispatcher',
+        'POST /Upload/Upload/Index',
+      ]);
+      final violations = _violations(guard);
+      expect(violations, [
+        contains('nor an upload directory handed out through it'),
+        contains('taken already'),
+        contains('not handed out through the guard'),
+        contains('taken already'),
+        contains('not a JSON object of texts'),
+        contains('not a JSON object of texts'),
+      ]);
+      for (final violation in violations) {
+        expect(violation, isNot(contains('9009')));
+        expect(violation, isNot(contains(saved)));
+      }
+    });
+
+    test('an edit removes only files the live suite made, as {"<file id>": '
+        '"<file name>"}, and copies none (#263)', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, guard) = await _lvsWriteRun(server);
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+      Map<String, String> edit(int id, String files) => {
+        ..._lvsEdit(id),
+        'filesToDelete': files,
+      };
+
+      final refused = <(String, Map<String, String>, String)>[
+        (
+          'a file the live suite did not make',
+          edit(900321, jsonEncode({'900801': 'Testverslag.pdf'})),
+          'that the live suite did not make',
+        ),
+        (
+          'one of them',
+          edit(
+            900321,
+            jsonEncode({
+              '900801': '$liveFilePrefix$_tag.txt',
+              '900802': 'Testverslag.pdf',
+            }),
+          ),
+          'that the live suite did not make',
+        ),
+        (
+          'not JSON',
+          edit(900321, '$liveFilePrefix$_tag.txt'),
+          'filesToDelete is not',
+        ),
+        (
+          'by name',
+          edit(900321, jsonEncode({'$liveFilePrefix$_tag.txt': '900801'})),
+          'filesToDelete is not',
+        ),
+        (
+          'filesToCopy',
+          {
+            ..._lvsEdit(900321),
+            'filesToCopy': jsonEncode({'900801': '$liveFilePrefix$_tag.txt'}),
+          },
+          'copies no attachments',
+        ),
+      ];
+      for (final (why, params, _) in refused) {
+        await expectLater(
+          _lvsPost(server, guard, _lvsEditCommand(params)),
+          throwsA(isA<DioException>()),
+          reason: why,
+        );
+      }
+      await _lvsPost(
+        server,
+        guard,
+        _lvsEditCommand(
+          edit(
+            900321,
+            jsonEncode({
+              '900801': '$liveFilePrefix$_tag.txt',
+              '900802': '$liveFilePrefix$_tag-2.txt',
+            }),
+          ),
+        ),
+      );
+
+      expect(guard.lvsNoteEdits, 1);
+      expect(guard.lvsNotesWritten, {900322});
+      final violations = _violations(guard);
+      expect(violations, [
+        for (final (_, _, reason) in refused) contains(reason),
+      ]);
+      for (final violation in violations) {
+        expect(violation, isNot(contains('9008')));
+        expect(violation, isNot(contains('Testverslag')));
+      }
+    });
+
     test('a note of the run that a read of the test pupil\'s notes lists may '
         'be written, once a save went out: an edit whose answer the guard '
         'could not read', () async {

@@ -93,7 +93,14 @@
 //   short answer (`showStartPage`) names the new note, at most
 //   maxLvsNoteSaves of them; the edit of a note the run wrote
 //   (`lvs_pupils/editPupilNotes`), as a save but with the note's ID, its
-//   category and `bulkEdit` `0`; and the delete of one (`lvs_items/delItem`,
+//   category and `bulkEdit` `0`, copying no attachments (`filesToCopy`
+//   `{}`) and removing only files the live suite made (`filesToDelete`
+//   `{"<file id>": "<file name>"}`, each name starting with liveFilePrefix,
+//   #263); a save and an edit carry an upload directory in `variableData`
+//   (the files of an attachment field, #263) only when it was handed out
+//   through the guard and not yet taken, and take it (no upload into it
+//   after the write, and no other write with it: a second time adds its
+//   files again); and the delete of one (`lvs_items/delItem`,
 //   `itemType` `1`, its category); and, to the LVS's `jqDispatcher_item`,
 //   the check and the take-over of the edit lock of a note the run wrote
 //   (`checkItemEditor`, `forceMeAsEditor`, with its `itemID` alone, #261),
@@ -243,8 +250,8 @@
 //   the create or removal of any other;
 // - an upload (`/Upload/Upload/Index`) into another directory than the one
 //   of a compose form loaded through the guard or one handed out through it
-//   and not yet taken into Intradesk or a lesfiche, or of a file the live
-//   suite did not make;
+//   and not yet taken into Intradesk, a lesfiche or an LVS note, or of a
+//   file the live suite did not make;
 // - any other request that changes something, and a second login.
 //
 // A refused request fails the test that sent it, as forbidRealNetwork() does
@@ -598,8 +605,9 @@ class LiveWireGuard extends Interceptor {
   /// (`get-upload-directory`, #128).
   final Set<String> _uploadDirs = {};
 
-  /// The upload directories the run had Intradesk (`files/upload`) or the
-  /// Lesfiches module (a create, `attachments`, #129) take.
+  /// The upload directories the run had Intradesk (`files/upload`), the
+  /// Lesfiches module (a create, `attachments`, #129) or the LVS (the save
+  /// or the edit of a note, #263) take.
   final Set<String> _uploadDirsTaken = {};
 
   /// The lesfiches the run made, as Smartschool answered their creates and
@@ -1192,20 +1200,28 @@ class LiveWireGuard extends Interceptor {
                 '($files {})';
           }
         }
+        final uploads = _lvsUploadDirs(params);
+        if (uploads.refusal != null) return uploads.refusal;
         if (lvsNoteSaves >= maxLvsNoteSaves) {
           return 'the run saves at most $maxLvsNoteSaves LVS notes';
         }
         lvsNoteSaves++;
+        _uploadDirsTaken.addAll(uploads.dirs);
         return null;
       case 'editPupilNotes':
         final refusal =
-            _lvsNoteRefusal(params, target) ?? _lvsRunNoteRefusal(params);
+            _lvsNoteRefusal(params, target) ??
+            _lvsRunNoteRefusal(params) ??
+            _lvsEditFilesRefusal(params);
         if (refusal != null) return refusal;
         if (params['bulkEdit'] != '0') {
           return 'an edit of an LVS note has bulkEdit 0: 1 changes the same '
               'note of other pupils too';
         }
+        final uploads = _lvsUploadDirs(params);
+        if (uploads.refusal != null) return uploads.refusal;
         lvsNoteEdits++;
+        _uploadDirsTaken.addAll(uploads.dirs);
         return null;
       default:
         final refusal = _lvsRunNoteRefusal(params);
@@ -1216,6 +1232,89 @@ class LiveWireGuard extends Interceptor {
         lvsNoteDeletes++;
         return null;
     }
+  }
+
+  /// An upload directory as Smartschool hands one out
+  /// (`get-upload-directory`): 30 hexadecimal characters (#128).
+  static final _uploadDirectoryName = RegExp(r'^[0-9a-fA-F]{30}$');
+
+  /// The upload directories in the `variableData` of the save or the edit
+  /// of an LVS note with [params] (#263): the values of its attachment
+  /// fields, which the write takes. Or why the write may not go out: a
+  /// `variableData` that is not a JSON object of texts, a value that looks
+  /// like an upload directory and was not handed out through the guard, a
+  /// directory taken already (by Intradesk, a lesfiche or another write of a
+  /// note: a second time adds its files again), or one directory twice. Its
+  /// reasons name no value.
+  ({String? refusal, Set<String> dirs}) _lvsUploadDirs(
+    Map<String, String> params,
+  ) {
+    Object? data;
+    try {
+      data = jsonDecode(params['variableData'] ?? '');
+    } on FormatException {
+      data = null;
+    }
+    if (data is! Map || !data.values.every((value) => value is String)) {
+      return (
+        refusal: 'its variableData is not a JSON object of texts',
+        dirs: const {},
+      );
+    }
+    final dirs = <String>{};
+    for (final value in data.values.cast<String>()) {
+      final handedOut = _uploadDirs.contains(value);
+      if (!handedOut && !_uploadDirectoryName.hasMatch(value)) continue;
+      if (!handedOut) {
+        return (
+          refusal:
+              'it carries an upload directory in its variableData that was '
+              'not handed out through the guard',
+          dirs: const {},
+        );
+      }
+      if (_uploadDirsTaken.contains(value) || !dirs.add(value)) {
+        return (
+          refusal:
+              'it carries an upload directory in its variableData that was '
+              'taken already: a second time adds its files again',
+          dirs: const {},
+        );
+      }
+    }
+    return (refusal: null, dirs: dirs);
+  }
+
+  /// Why the edit of an LVS note with [params] may not go out for its
+  /// attachments, or `null` (#263): it copies none (`filesToCopy` `{}`), and
+  /// removes only files the live suite made (`filesToDelete`
+  /// `{"<file id>": "<file name>"}`, each name starting with
+  /// [liveFilePrefix]). Its reasons name no value.
+  String? _lvsEditFilesRefusal(Map<String, String> params) {
+    if (params['filesToCopy'] != '{}') {
+      return 'an edit of an LVS note copies no attachments (filesToCopy {})';
+    }
+    Object? files;
+    try {
+      files = jsonDecode(params['filesToDelete'] ?? '');
+    } on FormatException {
+      files = null;
+    }
+    if (files is! Map ||
+        !files.entries.every(
+          (file) =>
+              RegExp(r'^[1-9][0-9]*$').hasMatch('${file.key}') &&
+              file.value is String,
+        )) {
+      return 'its filesToDelete is not {"<file id>": "<file name>"}';
+    }
+    if (!files.values.every(
+      (name) => (name as String).startsWith(liveFilePrefix),
+    )) {
+      return 'it removes an attachment that the live suite did not make '
+          '(filesToDelete: a name that does not start with "$liveFilePrefix")';
+    }
+    return null;
   }
 
   /// Why a save or an edit of an LVS note with [params] may not go out for
@@ -2867,8 +2966,8 @@ class LiveWireGuard extends Interceptor {
         !(handedOut || _forms.values.any((f) => f.randomDir == folder))) {
       return 'it uploads to a folder that is neither the one of a compose '
           'form loaded through the guard nor an upload directory handed out '
-          'through it and not yet taken into Intradesk or a lesfiche (#128, '
-          '#129)';
+          'through it and not yet taken into Intradesk, a lesfiche or an LVS '
+          'note (#128, #129, #263)';
     }
     if (data.files.isEmpty) return 'it uploads no file';
     for (final file in data.files) {

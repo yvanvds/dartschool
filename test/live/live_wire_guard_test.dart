@@ -1078,6 +1078,8 @@ class _Smartschool implements HttpClientAdapter {
         );
       case 'getUserData':
         return _answer(_lvsFixture('notes/all_notes.xml'), contentType: xml);
+      case 'getCatParams':
+        return _answer(_lvsFixture('templates/template.xml'), contentType: xml);
       default:
         return _answer(
           lvsCategoryAnswer ?? _lvsFixture('notes/category.xml'),
@@ -1194,6 +1196,13 @@ class _Smartschool implements HttpClientAdapter {
           when query['module'] == 'LVS':
         return _answer(
           _lvsFixture('supportplan/profile.json'),
+          contentType: 'text/html; charset=UTF-8',
+        );
+      // The write rights of the note categories (#259).
+      case (true, '/', 'jqDispatcher_settings', 'getCategories')
+          when query['module'] == 'LVS':
+        return _answer(
+          _lvsFixture('categories/categories.json'),
           contentType: 'text/html; charset=UTF-8',
         );
       // A pupil's absences (#164).
@@ -2007,6 +2016,24 @@ void main() {
             '&function=getLVSspecificTitles',
         'POST /?module=LVS&file=jqDispatcher_hp&function=getIHP',
         'POST /?module=LVS&file=jqDispatcher_hp&function=getProfielSchets',
+      ]);
+      expect(guard.violations, isEmpty);
+    });
+
+    test("the LVS reads of a category's template and of the write rights of "
+        'the categories (#259)', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (client, guard) = await _guardedClient(server);
+      final lvs = LvsService(client);
+
+      final template = await lvs.getNoteTemplate(categoryId: 900411);
+      final rights = await lvs.getCategoryRights();
+
+      expect(template.fields, hasLength(9));
+      expect(rights.categories, hasLength(7));
+      expect(server.log, [
+        'POST /?module=LVS&file=dispatcher',
+        'POST /?module=LVS&file=jqDispatcher_settings&function=getCategories',
       ]);
       expect(guard.violations, isEmpty);
     });
@@ -4958,6 +4985,33 @@ void main() {
         (
           '/LVS/Pupilpresences?schoolyear=2030',
           {'pupilID': '900001', 'groupID': '900101'},
+        ),
+        // The template and the write rights (#259): with a param or a field
+        // more, in another subsystem, and another function of their file.
+        (
+          '/?module=LVS&file=dispatcher',
+          {
+            'command': _lvsCommand('lvs_cats', 'getCatParams', {
+              'catID': '900411',
+              'userID': '900001',
+            }),
+          },
+        ),
+        (
+          '/?module=LVS&file=dispatcher',
+          {
+            'command': _lvsCommand('lvs_pupils', 'getCatParams', {
+              'catID': '900411',
+            }),
+          },
+        ),
+        (
+          '/?module=LVS&file=jqDispatcher_settings&function=getCategories',
+          {'catID': '900411'},
+        ),
+        (
+          '/?module=LVS&file=jqDispatcher_settings&function=saveCategories',
+          <String, String>{},
         ),
       ];
       for (final (path, data) in posts) {

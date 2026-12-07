@@ -337,6 +337,32 @@ const lvsFixtureKinds = <LvsFixtureKind>[
     textFields: {'title', 'fileName'},
     extraFields: _dispatcherNoteFields,
   ),
+  LvsFixtureKind(
+    folder: 'templates',
+    about:
+        'Answers of the XML dispatcher to the template of a note category '
+        '(#259): lvs_cats/getCatParams, action renderCatParamsObject, the '
+        'fields of a category.',
+    // A param's `name` is a field's label (common) and an option's `value`
+    // its text: the school's own labels. `tooltip` is free text; `randomDir`
+    // a random directory name (no hash, its numbers in the range).
+    nameFields: {'value'},
+    idFields: {'randomDir'},
+    textFields: {'tooltip'},
+  ),
+  LvsFixtureKind(
+    folder: 'categories',
+    about:
+        'Answers of POST /?module=LVS&file=jqDispatcher_settings&function='
+        'getCategories (#259): the school\'s note categories, keyed by '
+        'parent, with the account\'s write rights.',
+    // A category's `name` is common; `writeClasses` lists class IDs. Its
+    // keys are parent IDs (an id key, checked as one). Not checked:
+    // `date_created` and `deletedDate` (made up, as FAKES.md says), and
+    // `catRole`, `catType`, `iconclass`, words or numbers of Smartschool
+    // itself.
+    idFields: {'writeClasses'},
+  ),
 ];
 
 /// The labels of the periods of an `absences` fixture: the keys of its
@@ -1458,6 +1484,86 @@ void main() {
       expect(problems.join('\n'), isNot(contains('12345')));
       expect(problems.join('\n'), isNot(contains('Gesprek')));
       expect(problems.join('\n'), isNot(contains('Onbekende')));
+    });
+
+    test("checks a template's labels, options, tooltips and directories, and "
+        "the categories' names and classes (#259), without the values", () {
+      final templates = lvsFixtureKinds.singleWhere(
+        (k) => k.folder == 'templates',
+      );
+      String template(String label, String option, String tip, String dir) =>
+          '''
+<server><response><status>ok</status><actions><action>
+  <subsystem>lvs_cat</subsystem><command>renderCatParamsObject</command>
+  <data><params><param><paramID>900601</paramID><name>$label</name>
+    <type>3</type><default></default><randomDir>$dir</randomDir>
+    <tooltip>$tip</tooltip><mandatory>0</mandatory><options><option>
+      <optionID>900611</optionID><value>$option</value></option></options>
+  </param></params></data>
+</action></actions></response></server>''';
+
+      expect(
+        lvsFixtureProblems(
+          'test/fixtures/lvs/templates/a.xml',
+          template(
+            'Testcategorie',
+            'Testcategorie',
+            'Testuitleg.',
+            'zzzzzzzzzzzzzzzzzzz900601',
+          ),
+          testFakes,
+          kind: templates,
+        ),
+        isEmpty,
+      );
+      final problems = lvsFixtureProblems(
+        'test/fixtures/lvs/templates/a.xml',
+        template(
+          'Onbekend veld',
+          'Onbekende',
+          'Uitleg.',
+          'ab12cd34ef56ab78cd90ef12a',
+        ),
+        testFakes,
+        kind: templates,
+      );
+      expect(problems, hasLength(4));
+      for (final field in ['name', 'value', 'tooltip', 'randomDir']) {
+        expect(problems.join('\n'), contains(field));
+      }
+      for (final value in ['Onbekend', 'Uitleg', 'ab12']) {
+        expect(problems.join('\n'), isNot(contains(value)));
+      }
+
+      final categories = lvsFixtureKinds.singleWhere(
+        (k) => k.folder == 'categories',
+      );
+      Map<String, Object?> answer(String name, int classId) => {
+        'categories': {
+          '900401': [
+            {
+              'catID': '900411',
+              'parentID': '900401',
+              'name': name,
+              'write': 1,
+              'writeClasses': [classId],
+            },
+          ],
+        },
+      };
+      expect(
+        jsonProblems(answer('Testcategorie', 900101), kind: categories),
+        isEmpty,
+      );
+      final rights = jsonProblems(
+        answer('Onbekende categorie', 12345),
+        kind: categories,
+      );
+      expect(rights, hasLength(2));
+      expect(rights.join('\n'), contains('name'));
+      expect(rights.join('\n'), contains('writeClasses'));
+      expect(rights.join('\n'), isNot(contains('Onbekende')));
+      expect(rights.join('\n'), isNot(contains('12345')));
     });
 
     test('takes a school year as a key of the absences for no label, and '

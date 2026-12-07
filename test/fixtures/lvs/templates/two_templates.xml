@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-written for #259: the answer to two getCatParams commands in one
+  request, as the web client can send them (seen live): each command
+  answered in a <response> of its own, here a template of one field and
+  one without fields.
+-->
+<server>
+  <response>
+    <status>ok</status>
+    <actions>
+      <action>
+        <subsystem>lvs_cat</subsystem>
+        <command>renderCatParamsObject</command>
+        <data>
+          <params>
+            <param>
+              <paramID>900602</paramID>
+              <name>Testveld</name>
+              <type>1</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900602</randomDir>
+              <tooltip></tooltip>
+              <mandatory>0</mandatory>
+            </param>
+          </params>
+        </data>
+      </action>
+    </actions>
+  </response>
+  <response>
+    <status>ok</status>
+    <actions>
+      <action>
+        <subsystem>lvs_cat</subsystem>
+        <command>renderCatParamsObject</command>
+        <data>
+          <params />
+        </data>
+      </action>
+    </actions>
+  </response>
+</server>

@@ -1,7 +1,10 @@
 // The test pupil of the LVS's live writes (#258), against the live LVS of
 // the account of credentials.yml: a pupil search for the text the developer
 // names finds that pupil alone, in the class named, and LiveWireGuard takes
-// it as the one pupil the run may write notes for. This file writes no note:
+// it as the one pupil the run may write notes for. What the writes check
+// before they send is read here too (#259): the write rights of the
+// categories for the test pupil's class and a template (the school's
+// configuration, no pupil; counts and types only). This file writes no note:
 // the writes of #260 to #263 add their checks here, each with a tearDown
 // that deletes every note the run wrote, also when a test failed
 // (doc/lvs-privacy.md, "Writes").
@@ -73,6 +76,61 @@ void main() {
         expect(run.guard.lvsNotesWritten.length, 0);
         expect(run.guard.violations, isEmpty);
       });
+
+      // #259: what the writes check before they send, read-only. The rights
+      // and the templates are the school's configuration (no pupil), but
+      // their names and labels are the school's own: counts, types and
+      // bools only.
+      test('the write rights list categories the account may write in for '
+          'the test pupil\'s class, and their templates have fields of '
+          'known types (#259)', () async {
+        final rights = await lvs.getCategoryRights();
+        final writable = rights.writableIn(pupil!.classId);
+
+        expect(writable.length, greaterThan(0));
+        for (final category in writable) {
+          expect(category.canWrite && !category.isDeleted, isTrue);
+          expect(
+            rights.canWrite(categoryId: category.id, classId: pupil.classId),
+            isTrue,
+          );
+        }
+        // The first that is not a folder: its notes go in it.
+        final category = writable.firstWhere(
+          (c) => !c.isTitle,
+          orElse: () => writable.first,
+        );
+        final template = await lvs.getNoteTemplate(categoryId: category.id);
+
+        expect(template.fields.length, greaterThan(0));
+        for (final field in template.fields) {
+          expect(field.paramId > 0, isTrue);
+          expect(field.type == LvsNoteFieldType.unknown, isFalse);
+          if (!field.type.hasOptions) expect(field.options.length, 0);
+          expect(field.options.every((o) => o.id > 0), isTrue);
+          // Every field has a directory, not only an attachment.
+          expect(field.uploadDirectory.isNotEmpty, isTrue);
+        }
+        expect(run.guard.lvsNotesWritten.length, 0);
+        expect(run.guard.violations, isEmpty);
+      });
+
+      test('a made-up category: an empty template, as for a category without '
+          'fields, and the rights do not list it (#259)', () async {
+        final rights = await lvs.getCategoryRights();
+        final template = await lvs.getNoteTemplate(categoryId: _madeUpId);
+
+        expect(template.fields.length, 0);
+        expect(rights.category(_madeUpId) == null, isTrue);
+        expect(
+          rights.canWrite(categoryId: _madeUpId, classId: pupil!.classId),
+          isFalse,
+        );
+        expect(run.guard.violations, isEmpty);
+      });
     },
   );
 }
+
+/// A category ID no school has.
+const _madeUpId = 999999999;

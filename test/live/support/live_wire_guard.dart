@@ -61,14 +61,17 @@
 //   (`file=dispatcher`), a request of one command, the notes of a category
 //   (`lvs_cats/getUserCatItems`) or all of a pupil's file
 //   (`lvs_pupils/getUserData`), with the params LvsService sends and no
-//   other (#161); and, to its JSON dispatchers, the support plan reads
-//   (`jqDispatcher_hp` `getIHP` and `getProfielSchets`, and
+//   other (#161), or the template of a category (`lvs_cats/getCatParams`
+//   with `catID`) (#259); and, to its JSON dispatchers, the support plan
+//   reads (`jqDispatcher_hp` `getIHP` and `getProfielSchets`, and
 //   `jqDispatcher_settings` `getLVSspecificTitles`), with their own form
 //   fields and no other, but none of the plans' edit flow
 //   (`getIHPondersteuningsnood`, `getOD_doelstellingen`,
 //   `/LVS/Handelingsplannen/checkSyntheseEditor`, every `save*`, `set*`)
-//   (#163); and a pupil's absences (`/LVS/Pupilpresences` with `pupilID`
-//   and `groupID`), but not their charts (`Pupilpresencesgraphs`) (#164).
+//   (#163), and the write rights of the categories (`jqDispatcher_settings`
+//   `getCategories`, with no fields) (#259); and a pupil's absences
+//   (`/LVS/Pupilpresences` with `pupilID` and `groupID`), but not their
+//   charts (`Pupilpresencesgraphs`) (#164).
 //   The LVS has writes next to its reads (`setLastPupil`, the
 //   "viewed" flags, `changeItemViewStatus` on the same dispatcher,
 //   `saveKeyword`, ...), and the live suite changes nothing there but the
@@ -975,8 +978,10 @@ class LiveWireGuard extends Interceptor {
   /// live suite sends (`/?module=LVS&file=<file>&function=<function>`), by
   /// file and function, with the form fields they carry: the support plans
   /// (LvsService.getSupportPlanPeriods, getSupportPlan, getProfileSketch,
-  /// #163).
+  /// #163), and the write rights of the note categories, with no fields
+  /// (LvsService.getCategoryRights, #259).
   static const _lvsJsonReads = {
+    ('jqDispatcher_settings', 'getCategories'): <String>{},
     ('jqDispatcher_settings', 'getLVSspecificTitles'): {
       'groupID',
       'pupilID',
@@ -1002,8 +1007,10 @@ class LiveWireGuard extends Interceptor {
   /// The commands of the LVS's XML dispatcher that only read and that the
   /// live suite sends, by subsystem and action, with the params they carry:
   /// the notes of a category and all of a pupil's file
-  /// (LvsService.getNotes, getAllNotes, #161).
+  /// (LvsService.getNotes, getAllNotes, #161), and the template of a note
+  /// category (LvsService.getNoteTemplate, #259).
   static const _lvsCommands = {
+    ('lvs_cats', 'getCatParams'): {'catID'},
     ('lvs_cats', 'getUserCatItems'): {
       'catID',
       'userID',
@@ -1023,7 +1030,8 @@ class LiveWireGuard extends Interceptor {
   };
 
   /// Why the LVS POST to [uri] with [data] may not go out, or `null`: only
-  /// the reads of LvsService (#160, #161, #163, #164) go out, never a write.
+  /// the reads of LvsService (#160, #161, #163, #164, #259) go out, and the
+  /// writes of the run's notes of the test pupil (#258).
   String? _lvsRefusal(Uri uri, Object? data) {
     final form = data is Map ? data : const {};
     final query = uri.queryParameters;
@@ -1066,7 +1074,9 @@ class LiveWireGuard extends Interceptor {
         'getUserCatItems and getUserData alone, with their params (#161), '
         'and the support plan reads getLVSspecificTitles, getIHP and '
         'getProfielSchets, with their fields (#163), and the absences '
-        '(Pupilpresences, with pupilID and groupID) (#164); and no write but '
+        '(Pupilpresences, with pupilID and groupID) (#164), and a '
+        'category\'s template (getCatParams, with catID) and the write '
+        'rights (getCategories, with no fields) (#259); and no write but '
         'those of the run\'s notes of the test pupil, each as the one command '
         'of its request (#258)';
   }

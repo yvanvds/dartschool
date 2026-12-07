@@ -41,7 +41,10 @@
 // (`exportgoals`); #163 with 2, the support plans (`jqDispatcher_hp`:
 // `getIHP`, `getProfielSchets`) and their periods (`jqDispatcher_settings`:
 // `getLVSspecificTitles`), but none of the calls of their edit flow; #164
-// with 3, a pupil's absences (`/LVS/Pupilpresences`).
+// with 3, a pupil's absences (`/LVS/Pupilpresences`); #259 with 1, the
+// template of a note category (`lvs_cats/getCatParams`), and with 2, the
+// write rights of the categories (`jqDispatcher_settings`: `getCategories`),
+// what the writes of a note check before they send.
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -413,6 +416,40 @@ final class LvsWire {
     ),
   );
 
+  /// The template of a note category (#259): the dispatcher's
+  /// `lvs_cats/getCatParams` with `catID`, answered with the action
+  /// `renderCatParamsObject`, as the web client asks for it when it opens the
+  /// form of a new note (`oCategory.getCatParams`). School configuration: no
+  /// pupil.
+  static const noteTemplate = LvsRead(
+    method: 'POST',
+    path: '/',
+    what: 'the template of a category',
+    fixedQuery: dispatcherQuery,
+    formFields: {'command'},
+    command: LvsCommand(
+      subsystem: 'lvs_cats',
+      action: 'getCatParams',
+      params: {'catID'},
+    ),
+  );
+
+  /// The note categories of the school with the account's write rights
+  /// (#259): `POST /?module=LVS&file=jqDispatcher_settings&function=`
+  /// `getCategories`, with no fields, answered with JSON as text. School
+  /// configuration: no pupil. Not the other functions of that file
+  /// (`setLastPupil`, `setUserSetting`, ...).
+  static const categoryRights = LvsRead(
+    method: 'POST',
+    path: '/',
+    what: 'the write rights of the categories',
+    fixedQuery: {
+      'module': 'LVS',
+      'file': 'jqDispatcher_settings',
+      'function': 'getCategories',
+    },
+  );
+
   /// The query fields of the results app's reads (#162): the pupil, its
   /// class (`groupId`) and the school year (`startDate`, `endDate`,
   /// `yyyy-MM-dd`).
@@ -577,6 +614,8 @@ final class LvsWire {
     tree,
     categoryNotes,
     allNotes,
+    noteTemplate,
+    categoryRights,
     resultsConfiguration,
     resultsPeriods,
     resultsCourses,
@@ -987,6 +1026,16 @@ final class LvsWire {
     Response<String> response,
     LvsRequest read, {
     required String answer,
+  }) => dispatcherContents(response, read, answer: answer).first;
+
+  /// The data of every action [answer] in [response], in their order, as
+  /// [dispatcherContent] reads the first (#259): the dispatcher answers each
+  /// command of a request in a `<response>` of its own, so an answer to one
+  /// command holds one. Throws as [dispatcherContent]; never empty.
+  static List<XmlElement> dispatcherContents(
+    Response<String> response,
+    LvsRequest read, {
+    required String answer,
   }) {
     final what = read.what;
     final status = response.statusCode ?? 0;
@@ -1011,6 +1060,7 @@ final class LvsWire {
     if (server == null || server.name.local != 'server') {
       throw unknownShape(read, 'no <server>');
     }
+    final contents = <XmlElement>[];
     for (final reply in server.childElements) {
       if (reply.name.local != 'response') continue;
       final state = reply.getElement('status')?.innerText.trim();
@@ -1029,10 +1079,11 @@ final class LvsWire {
         if (content.length != 1) {
           throw unknownShape(read, 'the data of $answer is not one element');
         }
-        return content.single;
+        contents.add(content.single);
       }
     }
-    throw unknownShape(read, 'no $answer action');
+    if (contents.isEmpty) throw unknownShape(read, 'no $answer action');
+    return contents;
   }
 
   /// The body of [response], the answer to [read], trimmed. Throws a

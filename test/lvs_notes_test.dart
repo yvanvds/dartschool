@@ -1494,11 +1494,16 @@ void main() {
             }),
           },
         ),
+        // A category's template (#259) is a read with catID alone, not with
+        // a pupil.
         (
           'POST',
           dispatcher,
           {
-            'command': request('lvs_cats', 'getCatParams', {'catID': '900401'}),
+            'command': request('lvs_cats', 'getCatParams', {
+              'catID': '900401',
+              'userID': '900001',
+            }),
           },
         ),
         // The read, of another subsystem, with a param more, twice, with

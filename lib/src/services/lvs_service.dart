@@ -5,17 +5,20 @@ import '../models/lvs_absence_models.dart';
 import '../models/lvs_models.dart';
 import '../models/lvs_plan_models.dart';
 import '../models/lvs_results_models.dart';
+import '../models/lvs_template_models.dart';
 import '../session.dart';
 import 'lvs_absence_answers.dart';
 import 'lvs_note_answers.dart';
 import 'lvs_plan_answers.dart';
 import 'lvs_result_answers.dart';
+import 'lvs_template_answers.dart';
 import 'lvs_wire.dart';
 
 export '../models/lvs_absence_models.dart';
 export '../models/lvs_models.dart';
 export '../models/lvs_plan_models.dart';
 export '../models/lvs_results_models.dart';
+export '../models/lvs_template_models.dart';
 export '../models/lvs_time.dart' show lvsDayOf;
 
 /// Reads Smartschool's pupil tracking system (LVS, "leerlingvolgsysteem",
@@ -29,7 +32,9 @@ export '../models/lvs_time.dart' show lvsDayOf;
 /// [getSupportPlanPeriods], [getProfileSketch], #163); and the pupil's
 /// absences ([getAbsences], #164). [checkAccess] tells whether the account
 /// may use the LVS, and [checkAccessDetails] how many classes it may see
-/// there (#184).
+/// there (#184). [getNoteTemplate] reads the fields of a note category, and
+/// [getCategoryRights] where the account may write (#259): the school's
+/// configuration, no pupil.
 ///
 /// ```dart
 /// final lvs = LvsService(client);
@@ -81,6 +86,10 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   `renderPupilNotes` (#161);
 /// - [getAllNotes]: the same dispatcher with `lvs_pupils/getUserData`,
 ///   answered with `renderPupilAllNotes` (#161);
+/// - [getNoteTemplate]: the same dispatcher with `lvs_cats/getCatParams`,
+///   answered with `renderCatParamsObject`, and [getCategoryRights]:
+///   `POST /?module=LVS&file=jqDispatcher_settings&function=getCategories`,
+///   answered with JSON as text (#259);
 /// - the results (#162): the GETs of the results app that the file's
 ///   "Resultaten" section shows, `/LVS/Results/getConfiguration`,
 ///   `getperiods`, `getcourses`, `getevaluationsofuser`, `getfeedback` and
@@ -401,6 +410,69 @@ class LvsService {
     for (final note in notes)
       if (period.includesNote(note)) note,
   ];
+
+  // ---------------------------------------------------------------------------
+  // Templates and write rights (#259)
+  // ---------------------------------------------------------------------------
+  //
+  // What the writes of a note (#260 to #263) check before they send, since
+  // the LVS itself does not (#258): the fields of a category's template and
+  // where the account may write. Both are the school's configuration, the
+  // same for every pupil: neither read names a pupil.
+
+  /// The template of note category [categoryId] (#259): the fields a note of
+  /// it holds, in the LVS's order, each with its type, label, options,
+  /// tooltip, mandatory flag and default ([LvsTemplateField]). Empty for a
+  /// category without fields: a top category whose notes go in its
+  /// sub-categories answered so (seen live).
+  ///
+  /// One request: the dispatcher's `lvs_cats/getCatParams` with `catID`,
+  /// answered with the action `renderCatParamsObject`, as the web client
+  /// asks for it when it opens the form of a new note. It reads no pupil.
+  ///
+  /// A category the LVS does not know comes back as an empty template too
+  /// (seen live for a made-up ID): the answer does not tell it from one
+  /// without fields. [getCategoryRights] lists the school's categories
+  /// ([LvsCategoryRights.category]). An answer of more than one template
+  /// (the dispatcher answers each command of a request apart) is a
+  /// [SmartschoolLvsError]: the service sends one, and cannot tell which is
+  /// the category's. An ID that is not positive is an [ArgumentError],
+  /// before anything is sent.
+  Future<LvsNoteTemplate> getNoteTemplate({required int categoryId}) async {
+    _checkId(categoryId, 'categoryId');
+    const read = LvsWire.noteTemplate;
+    final response = await _wire.dispatch(read, {'catID': '$categoryId'});
+    final contents = LvsWire.dispatcherContents(
+      response,
+      read,
+      answer: 'renderCatParamsObject',
+    );
+    if (contents.length != 1) {
+      throw LvsWire.unknownShape(read, 'more than one template');
+    }
+    return LvsTemplateAnswers.template(contents.single, categoryId: categoryId);
+  }
+
+  /// The school's note categories with the account's write rights (#259):
+  /// every category, deleted ones included, each with its parent, whether it
+  /// is a folder, hidden or deleted, and whether the account may write in it
+  /// and for which classes ([LvsCategoryRight]).
+  /// [LvsCategoryRights.canWrite] tells whether the account may write a note
+  /// in a category for a pupil of a class, as the web client decides it: the
+  /// category's write right, with the pupil's class among its classes; never
+  /// in a deleted category.
+  ///
+  /// One request: `POST /?module=LVS&file=jqDispatcher_settings&function=`
+  /// `getCategories`, with no fields, answered with JSON as text. It reads no
+  /// pupil.
+  Future<LvsCategoryRights> getCategoryRights() async {
+    const read = LvsWire.categoryRights;
+    final response = await _wire.post(
+      read.path as String,
+      query: read.fixedQuery,
+    );
+    return LvsTemplateAnswers.rights(LvsWire.json(response, read));
+  }
 
   // ---------------------------------------------------------------------------
   // Results (#162)

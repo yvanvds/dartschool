@@ -71,10 +71,35 @@
 //   and `groupID`), but not their charts (`Pupilpresencesgraphs`) (#164).
 //   The LVS has writes next to its reads (`setLastPupil`, the
 //   "viewed" flags, `changeItemViewStatus` on the same dispatcher,
-//   `saveKeyword`, ...), and the live suite changes nothing there; its GETs
+//   `saveKeyword`, ...), and the live suite changes nothing there but the
+//   notes of the test pupil (below); its GETs
 //   (the pupil search, a pupil's file, and the results app's reads,
 //   `/LVS/Results/*`, #162) went out already, and it sends no PUT
 //   (`PUT /LVS/Message`, `PUT /LVS/Watch`) anywhere;
+// - any write of an LVS note (#258) but those of the run on the test pupil
+//   that the developer names in the environment (lvsWritePupil,
+//   support/lvs_write_pupil.dart; doc/lvs-privacy.md, "Writes"), and only
+//   once a pupil search for its text, through the guard, answered that one
+//   pupil and no other, in its class, as every search for it in the run did.
+//   To the XML dispatcher, as a request of one command: the save of a new
+//   note (`lvs_pupils/savePupilNotes`) for that pupil and class (`userID`,
+//   `groupID`), with `itemID` `0`, no other pupils (`bulkPupils` `[]`), no
+//   assignees (`fixedData` `{"title", "assignees": []}`), a title that
+//   starts with "dartschool test <run tag>", no attachments of another note
+//   (`filesToCopy`, `filesToDelete` `{}`) and `refreshPupilNotes` `0`, whose
+//   short answer (`showStartPage`) names the new note, at most
+//   maxLvsNoteSaves of them; the edit of a note the run wrote
+//   (`lvs_pupils/editPupilNotes`), as a save but with the note's ID, its
+//   category and `bulkEdit` `0`; and the delete of one (`lvs_items/delItem`,
+//   `itemType` `1`, its category). The notes the run wrote are those the
+//   LVS answered its saves and edits with (an edit gives a note a new ID,
+//   #261: the old one goes), and, once a save went out, those that a read
+//   of the test pupil's notes of a category (`getUserCatItems`) lists with a
+//   title after the run: a note whose edit the guard could not read, so
+//   that the run can still delete it. A delete the LVS answered (`check` 1)
+//   takes the note off. Never a write of another pupil's note, of a note of
+//   the test pupil that the run did not write, nor any other write of the
+//   LVS;
 // - any request to the Presence module but its three POSTs that only read,
 //   `getConfig`, `getAllCodes` and `getClass` (PresenceService.getConfig,
 //   getAllCodes and getClassPupils, #104, #105): the live suite changes no
@@ -235,6 +260,8 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:test/test.dart';
 import 'package:xml/xml.dart';
 
+import 'lvs_write_pupil.dart';
+
 /// The start of the subject of every message the live suite sends, before
 /// the run's tag (a reply's subject starts with `Re: ` before it).
 const liveSubjectPrefix = '[dartschool test]';
@@ -257,6 +284,10 @@ const liveLessonContentPrefix = liveSubjectPrefix;
 /// The start of the name of the own mail group the live suite makes (#252),
 /// before the run's tag.
 const liveMyGroupPrefix = 'dartschool test';
+
+/// The start of the title of every LVS note the live suite writes for the
+/// test pupil (#258), before the run's tag.
+const liveLvsNotePrefix = 'dartschool test';
 
 /// A request that [LiveWireGuard] did not let out, or an answer it did not
 /// let through.
@@ -299,6 +330,11 @@ class LiveWireGuard extends Interceptor {
     this.minPlanAheadDays = 28,
     // The own mail group of my_groups_write_live_test.dart (#252).
     this.maxMyGroupCreates = 1,
+    // The test pupil of the LVS writes, as the developer names it in the
+    // environment (LiveRun.start, #258): without it, no LVS write goes out.
+    this.lvsWritePupil,
+    // The notes the LVS write tests save (#260, #263; #258 saves none).
+    this.maxLvsNoteSaves = 3,
     void Function(LiveGuardViolation violation)? onViolation,
   }) : _onViolation = onViolation ?? _failTest;
 
@@ -337,6 +373,13 @@ class LiveWireGuard extends Interceptor {
 
   /// How many own mail groups the run may make at most (#252).
   final int maxMyGroupCreates;
+
+  /// The test pupil the run may write LVS notes for, as the developer named
+  /// it in the environment (#258); `null`: no LVS write goes out.
+  final LvsWritePupil? lvsWritePupil;
+
+  /// How many new LVS notes the run may save at most (#258).
+  final int maxLvsNoteSaves;
 
   final void Function(LiveGuardViolation violation) _onViolation;
 
@@ -410,6 +453,47 @@ class LiveWireGuard extends Interceptor {
   /// groups names after the run, once a create went out. The run's tag is
   /// new for every run, so no other group has such a name.
   final Set<int> _runMyGroups = {};
+
+  /// How many saves of a new LVS note it let out (#258).
+  int lvsNoteSaves = 0;
+
+  /// How many edits of an LVS note it let out (#258).
+  int lvsNoteEdits = 0;
+
+  /// How many deletes of an LVS note it let out (#258).
+  int lvsNoteDeletes = 0;
+
+  /// What the LVS's pupil searches for the text of [lvsWritePupil] answered
+  /// through the guard (#258): the one pupil of each answer, as (pupil ID,
+  /// class ID), or `null` for an answer that named no pupil, several, or
+  /// none the guard could read.
+  final Set<(int, int)?> _lvsWriteSearches = {};
+
+  /// The test pupil the run may write LVS notes for (#258): the one pupil
+  /// that every pupil search for the text of [lvsWritePupil] answered
+  /// through the guard, when it is in the class of [lvsWritePupil]; `null`
+  /// before such an answer, and when the answers named no pupil, several,
+  /// one of another class, or different pupils.
+  ({int pupilId, int classId})? get lvsWriteTarget {
+    final pupil = lvsWritePupil;
+    if (pupil == null || _lvsWriteSearches.length != 1) return null;
+    final only = _lvsWriteSearches.single;
+    if (only == null || only.$2 != pupil.classId) return null;
+    return (pupilId: only.$1, classId: only.$2);
+  }
+
+  /// The LVS notes the run wrote for the test pupil and did not delete
+  /// (#258), their category by their ID: as the LVS answered the run's saves
+  /// and edits (an edit gives a note a new ID, #261, and the old one goes),
+  /// and as a read of the test pupil's notes listed them with a title after
+  /// the run, once a save went out.
+  final Map<int, int> _lvsNotes = {};
+
+  /// The IDs of the LVS notes the run wrote and did not delete (#258).
+  Set<int> get lvsNotesWritten => Set.unmodifiable(_lvsNotes.keys);
+
+  /// The start of the title of every LVS note of the run (#258).
+  String get _lvsTitleStart => '$liveLvsNotePrefix $runTag';
 
   /// Whether a step of a login (the password, the 2FA code, the account
   /// verification answer) came through the guard in this run (#134). The
@@ -970,13 +1054,168 @@ class LiveWireGuard extends Interceptor {
         query['file'] == 'dispatcher' &&
         form.length == 1;
     if (isDispatcher && _isLvsReadCommand(form['command'])) return null;
+    if (isDispatcher) {
+      final one = _singleCommand(form['command']);
+      if (one != null && _lvsNoteWrites.contains((one.subsystem, one.action))) {
+        return _lvsWriteRefusal(one.action, one.params);
+      }
+    }
     return 'the live suite changes nothing in the LVS: it sends no LVS POST '
         'but the reads getStatusInfo (with pupilID) and the root of the class '
         'tree (treeBuilder, id 0) (#160), and the dispatcher\'s '
         'getUserCatItems and getUserData alone, with their params (#161), '
         'and the support plan reads getLVSspecificTitles, getIHP and '
         'getProfielSchets, with their fields (#163), and the absences '
-        '(Pupilpresences, with pupilID and groupID) (#164)';
+        '(Pupilpresences, with pupilID and groupID) (#164); and no write but '
+        'those of the run\'s notes of the test pupil, each as the one command '
+        'of its request (#258)';
+  }
+
+  /// The writes of an LVS note (#258), by subsystem and action, of the XML
+  /// dispatcher: a save (#260), an edit (#261), a delete (#262).
+  static const _lvsNoteWrites = {
+    ('lvs_pupils', 'savePupilNotes'),
+    ('lvs_pupils', 'editPupilNotes'),
+    ('lvs_items', 'delItem'),
+  };
+
+  /// The params of a save and an edit of an LVS note, as the web client
+  /// sends them (#260, #261).
+  static const _lvsNoteParams = {
+    'groupID',
+    'fixedData',
+    'variableData',
+    'itemID',
+    'userID',
+    'catID',
+    'private',
+    'filesToDelete',
+    'createDate',
+    'toolbarSide',
+    'bulkEdit',
+    'bulkPupils',
+    'gotoAfterItemSave',
+    'refreshPupilNotes',
+    'filesToCopy',
+    'referenceId',
+  };
+
+  /// The params of a delete of an LVS note (#262).
+  static const _lvsDeleteParams = {'itemID', 'itemType', 'catID'};
+
+  /// Why the write [action] of an LVS note with [params] may not go out, or
+  /// `null` (#258): see the top of this file. Its reasons name params,
+  /// never their values (a test log is easily pasted in an issue).
+  String? _lvsWriteRefusal(String action, Map<String, String> params) {
+    if (lvsWritePupil == null) {
+      return 'the live suite writes no LVS note in this run: it names no test '
+          'pupil ($lvsWritePupilVariable and $lvsWriteClassVariable; '
+          'doc/lvs-privacy.md, "Writes")';
+    }
+    final target = lvsWriteTarget;
+    if (target == null) {
+      return 'the live suite writes LVS notes only for the test pupil that a '
+          'pupil search for $lvsWritePupilVariable, through the guard, '
+          'answered as its one pupil, in $lvsWriteClassVariable, as every '
+          'search for it in the run did; this run has no such answer';
+    }
+    final allowed = action == 'delItem' ? _lvsDeleteParams : _lvsNoteParams;
+    if (!params.keys.every(allowed.contains)) {
+      return 'it carries a param that $action does not take';
+    }
+    switch (action) {
+      case 'savePupilNotes':
+        final refusal = _lvsNoteRefusal(params, target);
+        if (refusal != null) return refusal;
+        if (params['itemID'] != '0') {
+          return 'a save of a new LVS note has itemID 0: another ID names a '
+              'note there is already';
+        }
+        for (final files in ['filesToCopy', 'filesToDelete']) {
+          if ((params[files] ?? '{}') != '{}') {
+            return 'a save of a new LVS note copies or deletes no attachments '
+                '($files {})';
+          }
+        }
+        if (lvsNoteSaves >= maxLvsNoteSaves) {
+          return 'the run saves at most $maxLvsNoteSaves LVS notes';
+        }
+        lvsNoteSaves++;
+        return null;
+      case 'editPupilNotes':
+        final refusal =
+            _lvsNoteRefusal(params, target) ?? _lvsRunNoteRefusal(params);
+        if (refusal != null) return refusal;
+        if (params['bulkEdit'] != '0') {
+          return 'an edit of an LVS note has bulkEdit 0: 1 changes the same '
+              'note of other pupils too';
+        }
+        lvsNoteEdits++;
+        return null;
+      default:
+        final refusal = _lvsRunNoteRefusal(params);
+        if (refusal != null) return refusal;
+        if (params['itemType'] != '1') {
+          return 'a delete of an LVS note has itemType 1, a pupil\'s note';
+        }
+        lvsNoteDeletes++;
+        return null;
+    }
+  }
+
+  /// Why a save or an edit of an LVS note with [params] may not go out for
+  /// [target], the test pupil, or `null`: what both must carry.
+  String? _lvsNoteRefusal(
+    Map<String, String> params,
+    ({int pupilId, int classId}) target,
+  ) {
+    if (params['userID'] != '${target.pupilId}' ||
+        params['groupID'] != '${target.classId}') {
+      return 'it writes an LVS note for another pupil or class than the '
+          'run\'s test pupil';
+    }
+    if (params['bulkPupils'] != '[]') {
+      return 'it writes the LVS note for other pupils too (bulkPupils is '
+          'not [])';
+    }
+    final Object? fixed;
+    try {
+      fixed = jsonDecode(params['fixedData'] ?? '');
+    } on FormatException {
+      return 'its fixedData is not JSON';
+    }
+    if (fixed is! Map ||
+        fixed.length != 2 ||
+        fixed['assignees'] is! List ||
+        (fixed['assignees'] as List).isNotEmpty) {
+      return 'it assigns the LVS note to someone, who is notified (its '
+          'fixedData is not {"title", "assignees": []})';
+    }
+    final title = fixed['title'];
+    if (title is! String || !title.startsWith(_lvsTitleStart)) {
+      return 'the title of the LVS note does not start with '
+          '"$liveLvsNotePrefix" and the run\'s tag';
+    }
+    if (params['refreshPupilNotes'] != '0') {
+      return 'it asks for the long answer (refreshPupilNotes is not 0), '
+          'where the guard cannot tell the note of the run';
+    }
+    return null;
+  }
+
+  /// Why an edit or a delete of the LVS note with [params] may not go out,
+  /// or `null`: only of a note the run wrote, in its category.
+  String? _lvsRunNoteRefusal(Map<String, String> params) {
+    final id = int.tryParse(params['itemID'] ?? '');
+    final category = id == null ? null : _lvsNotes[id];
+    if (category == null) {
+      return 'it changes an LVS note that the run did not write, or that it '
+          'deleted, or whose ID the LVS changed with an edit';
+    }
+    if (params['catID'] != '$category') {
+      return 'it names another category than the one of the LVS note';
+    }
+    return null;
   }
 
   /// Whether [command], the form field of the LVS's XML dispatcher, is a
@@ -2694,6 +2933,11 @@ class LiveWireGuard extends Interceptor {
       _recordMyGroupsAnswer(response.statusCode ?? 0, body);
       return null;
     }
+    if (uri.path.startsWith('/LVS/') ||
+        (uri.path == '/' && query['module'] == 'LVS')) {
+      _recordLvsAnswer(options, body);
+      return null;
+    }
     if (uri.path != '/' || query['module'] != 'Messages') return null;
     switch ((options.method.toUpperCase(), query['file'], query['function'])) {
       case ('GET', 'index', 'main'):
@@ -2712,6 +2956,154 @@ class LiveWireGuard extends Interceptor {
         _recordCommandAnswer(options.data, body);
     }
     return null;
+  }
+
+  /// Records what the LVS's answer [body] to [options] says of the run's
+  /// writes (#258): the test pupil, from an answer to a pupil search for the
+  /// text of [lvsWritePupil]; the run's notes, from the answers to its saves
+  /// and edits (`showStartPage`), to its deletes (`updateDelItems`), and,
+  /// once a save went out, to a read of the test pupil's notes of a category
+  /// (`renderPupilNotes`). An answer it cannot read records nothing.
+  void _recordLvsAnswer(RequestOptions options, String body) {
+    final uri = options.uri;
+    final method = options.method.toUpperCase();
+    final pupil = lvsWritePupil;
+    if (pupil == null) return;
+    if (method == 'GET' && uri.path == '/LVS/Spotlight') {
+      if (uri.queryParameters['searchVal']?.trim() == pupil.search) {
+        _lvsWriteSearches.add(_onlyLvsPupil(body));
+      }
+      return;
+    }
+    final query = uri.queryParameters;
+    if (method != 'POST' ||
+        uri.path != '/' ||
+        query['file'] != 'dispatcher' ||
+        query.containsKey('function')) {
+      return;
+    }
+    final data = options.data;
+    final one = _singleCommand(data is Map ? data['command'] : null);
+    final target = lvsWriteTarget;
+    if (one == null || target == null) return;
+    final params = one.params;
+    final itemId = int.tryParse(params['itemID'] ?? '');
+    final categoryId = int.tryParse(params['catID'] ?? '');
+    switch ((one.subsystem, one.action)) {
+      case ('lvs_pupils', 'savePupilNotes'):
+        for (final (id, category) in _lvsStartPageNotes(body, target.pupilId)) {
+          if (category == categoryId) _lvsNotes[id] = category;
+        }
+      case ('lvs_pupils', 'editPupilNotes'):
+        final notes = [
+          for (final note in _lvsStartPageNotes(body, target.pupilId))
+            if (note.$2 == categoryId) note,
+        ];
+        if (notes.isEmpty) return;
+        _lvsNotes.remove(itemId);
+        for (final (id, category) in notes) {
+          _lvsNotes[id] = category;
+        }
+      case ('lvs_items', 'delItem'):
+        for (final handler in _lvsActionData(body, 'updateDelItems')) {
+          if (handler.getElement('check')?.innerText.trim() == '1' &&
+              int.tryParse(
+                    handler.getElement('itemID')?.innerText.trim() ?? '',
+                  ) ==
+                  itemId) {
+            _lvsNotes.remove(itemId);
+          }
+        }
+      case ('lvs_cats', 'getUserCatItems')
+          when lvsNoteSaves > 0 && params['userID'] == '${target.pupilId}':
+        for (final content in _lvsActionData(body, 'renderPupilNotes')) {
+          final parts = content.childElements.toList();
+          if (parts.length < 11 ||
+              parts[3].innerText.trim() != '${target.pupilId}') {
+            continue;
+          }
+          for (final note in parts[10].childElements) {
+            final run = _lvsRunNote(note, target.pupilId);
+            if (run != null) _lvsNotes[run.$1] = run.$2;
+          }
+        }
+    }
+  }
+
+  /// The one pupil of [body], the LVS's answer to a pupil search (`{"pupils":
+  /// [{"userID", "classID", ...}], ...}`, #160), as (pupil ID, class ID), or
+  /// `null` when it names none, several, or none the guard can read.
+  static (int, int)? _onlyLvsPupil(String body) {
+    final Object? answer;
+    try {
+      answer = jsonDecode(body);
+    } on FormatException {
+      return null;
+    }
+    final pupils = answer is Map ? answer['pupils'] : null;
+    if (pupils is! List || pupils.length != 1) return null;
+    final only = pupils.single;
+    if (only is! Map) return null;
+    final id = int.tryParse('${only['userID']}');
+    final classId = int.tryParse('${only['classID']}');
+    if (id == null || classId == null || id <= 0 || classId <= 0) return null;
+    return (id, classId);
+  }
+
+  /// The data of each action named [command] in [body], an answer of the
+  /// LVS's XML dispatcher (`<action><subsystem/><command/><data>`): the one
+  /// element of its `<data>`. None for an answer that is not XML.
+  static Iterable<XmlElement> _lvsActionData(String body, String command) {
+    final XmlDocument document;
+    try {
+      document = XmlDocument.parse(body);
+    } on XmlException {
+      return const [];
+    }
+    return [
+      for (final action in document.findAllElements('action'))
+        if (action.childElements.toList() case [_, final name, final data, ...]
+            when name.innerText.trim() == command &&
+                data.childElements.length == 1)
+          data.childElements.single,
+    ];
+  }
+
+  /// The notes of the run in [body], the short answer to a save or an edit
+  /// of an LVS note (`showStartPage`, #260: a `content` with `check` 1 and
+  /// `pupilnotes`, one `pupilnote` per pupil with its `userID` and `notes`),
+  /// of the pupil [pupilId], as (ID, category).
+  Iterable<(int, int)> _lvsStartPageNotes(String body, int pupilId) => [
+    for (final content in _lvsActionData(body, 'showStartPage'))
+      if (content.getElement('check')?.innerText.trim() == '1')
+        for (final pupilNote
+            in content.getElement('pupilnotes')?.childElements ??
+                const <XmlElement>[])
+          if (pupilNote.getElement('userID')?.innerText.trim() == '$pupilId')
+            for (final note
+                in pupilNote.getElement('notes')?.childElements ??
+                    const <XmlElement>[])
+              ?_lvsRunNote(note, pupilId),
+  ];
+
+  /// The LVS note [note] as (ID, category), when it is a note of the pupil
+  /// [pupilId] with a title after the run; `null` otherwise. A note's
+  /// children are known by position (#161: [0] itemID, [2] pupilID, [3]
+  /// catID, [4] title).
+  (int, int)? _lvsRunNote(XmlElement note, int pupilId) {
+    final parts = note.childElements.toList();
+    if (parts.length < 5) return null;
+    final id = int.tryParse(parts[0].innerText.trim());
+    final category = int.tryParse(parts[3].innerText.trim());
+    if (id == null ||
+        id <= 0 ||
+        category == null ||
+        category <= 0 ||
+        parts[2].innerText.trim() != '$pupilId' ||
+        !parts[4].innerText.trim().startsWith(_lvsTitleStart)) {
+      return null;
+    }
+    return (id, category);
   }
 
   /// Keeps Smartschool's answer [body] to the XML command with the fields

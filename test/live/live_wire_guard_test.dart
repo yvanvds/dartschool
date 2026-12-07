@@ -14,6 +14,7 @@ import 'package:flutter_smartschool/flutter_smartschool.dart';
 import 'package:flutter_smartschool/src/xml_interface.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:xml/xml.dart';
 
 import '../support/add_recipient_answer.dart';
 import '../support/my_group_pages.dart';
@@ -21,6 +22,7 @@ import '../support/no_network.dart';
 import '../support/remove_recipient_answer.dart';
 import '../support/temp_cache_dir.dart';
 import 'support/live_wire_guard.dart';
+import 'support/lvs_write_pupil.dart';
 
 const _host = 'school.smartschool.be';
 const _tag = 'run-20261001-120000-0abc';
@@ -330,6 +332,22 @@ class _Smartschool implements HttpClientAdapter {
   /// HTML pages that the dispatcher answers the next XML commands with, one
   /// per command, before it answers them as usual again (#106).
   final List<String> dispatcherPages = [];
+
+  /// The answer to the LVS's pupil searches (#160, #258): the one pupil of
+  /// search_one.json, unless a test sets another.
+  String lvsSearchAnswer = _lvsFixture('spotlight/search_one.json');
+
+  /// The answer to a read of the notes of a category (#161), when a test
+  /// sets one; category.xml otherwise.
+  String? lvsCategoryAnswer;
+
+  /// Answers that the next writes of an LVS note get, one per write, before
+  /// they are answered as the LVS does again (#258).
+  final List<ResponseBody> lvsWriteAnswers = [];
+
+  /// The ID of the next LVS note it saves or edits (#258): an edit gives a
+  /// note a new ID, as the LVS does (#261).
+  int _nextLvsNote = 900321;
 
   /// Every request that reached it, as `METHOD <path and query>`.
   final List<String> log = [];
@@ -1018,6 +1036,56 @@ class _Smartschool implements HttpClientAdapter {
     return _answer(jsonEncode(fiche), contentType: json);
   }
 
+  /// The LVS dispatcher's answer to [command] (#161, #258): to the save or
+  /// the edit of a note, the short answer (notewrites/saved.xml) with the
+  /// title sent and a new ID; to a delete, notewrites/deleted.xml with the
+  /// ID sent; to a read, the notes of a category or all of a pupil's file.
+  ResponseBody _lvsDispatcherAnswer(String command) {
+    const xml = 'application/xml; charset=UTF-8';
+    final params = {
+      for (final param in XmlDocument.parse(command).findAllElements('param'))
+        param.getAttribute('name'): param.innerText,
+    };
+    final action = XmlDocument.parse(
+      command,
+    ).findAllElements('action').single.innerText;
+    final isWrite = const {
+      'savePupilNotes',
+      'editPupilNotes',
+      'delItem',
+    }.contains(action);
+    if (isWrite && lvsWriteAnswers.isNotEmpty) {
+      return lvsWriteAnswers.removeAt(0);
+    }
+    switch (action) {
+      case 'savePupilNotes' || 'editPupilNotes':
+        final fixed = jsonDecode(params['fixedData']!) as Map;
+        return _answer(
+          _lvsFixture('notewrites/saved.xml')
+              .replaceAll('900321', '${_nextLvsNote++}')
+              .replaceFirst(
+                'dartschool test Testnotitie.',
+                '${fixed['title']}',
+              ),
+          contentType: xml,
+        );
+      case 'delItem':
+        return _answer(
+          _lvsFixture(
+            'notewrites/deleted.xml',
+          ).replaceAll('900321', params['itemID']!),
+          contentType: xml,
+        );
+      case 'getUserData':
+        return _answer(_lvsFixture('notes/all_notes.xml'), contentType: xml);
+      default:
+        return _answer(
+          lvsCategoryAnswer ?? _lvsFixture('notes/category.xml'),
+          contentType: xml,
+        );
+    }
+  }
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -1089,10 +1157,7 @@ class _Smartschool implements HttpClientAdapter {
       // The LVS (#160): its reads, and any other request answered as a write
       // that went through.
       case (false, '/LVS/Spotlight', _, _):
-        return _answer(
-          _lvsFixture('spotlight/search_one.json'),
-          contentType: 'application/json',
-        );
+        return _answer(lvsSearchAnswer, contentType: 'application/json');
       case (false, final path, _, _) when path.startsWith('/LVS/Spotlight/'):
         return _answer(
           _lvsFixture('spotlight/pupil_file.json'),
@@ -1109,16 +1174,9 @@ class _Smartschool implements HttpClientAdapter {
           contentType: 'text/json; charset=utf-8',
         );
       // The LVS's XML dispatcher (#161): the notes of a category, and all
-      // of a pupil's file.
+      // of a pupil's file; and the writes of a note (#258).
       case (true, '/', 'dispatcher', null) when query['module'] == 'LVS':
-        final command = (options.data as Map)['command'] as String;
-        final fixture = command.contains('<action>getUserData</action>')
-            ? 'notes/all_notes.xml'
-            : 'notes/category.xml';
-        return _answer(
-          _lvsFixture(fixture),
-          contentType: 'application/xml; charset=UTF-8',
-        );
+        return _lvsDispatcherAnswer((options.data as Map)['command'] as String);
       // The LVS's JSON dispatchers (#163): the support plan reads.
       case (true, '/', 'jqDispatcher_settings', 'getLVSspecificTitles')
           when query['module'] == 'LVS':
@@ -1293,6 +1351,8 @@ Future<(SmartschoolClient, LiveWireGuard)> _guardedClient(
   int maxSubmits = 6,
   int maxIntradeskCreates = 6,
   int maxLessonContentCreates = 2,
+  LvsWritePupil? lvsWritePupil,
+  int maxLvsNoteSaves = 3,
 }) async {
   final client = await SmartschoolClient.create(
     AppCredentials(username: 'user', password: 'pass', mainUrl: _host),
@@ -1306,6 +1366,8 @@ Future<(SmartschoolClient, LiveWireGuard)> _guardedClient(
     maxSubmits: maxSubmits,
     maxIntradeskCreates: maxIntradeskCreates,
     maxLessonContentCreates: maxLessonContentCreates,
+    lvsWritePupil: lvsWritePupil,
+    maxLvsNoteSaves: maxLvsNoteSaves,
     onViolation: (_) {},
   );
   client.dio.interceptors.add(guard);
@@ -1379,6 +1441,95 @@ String _intradeskName(String what) => '$liveIntradeskPrefix $_tag $what';
 
 /// The name of a lesfiche of the run (#129).
 String _lessonName(String what) => '$liveLessonContentPrefix $_tag $what';
+
+/// The test pupil of the LVS writes in these tests (#258): the one pupil of
+/// spotlight/search_one.json, 900001 in class 900101.
+const _lvsWritePupil = LvsWritePupil(search: 'janssens', classId: 900101);
+
+/// The title of an LVS note of the run (#258).
+String _lvsTitle(String what) => '$liveLvsNotePrefix $_tag $what';
+
+/// The params of a save of a new LVS note (#260), or, with [itemId] and
+/// [bulkEdit] `0`, of an edit (#261): of the run's note of the test pupil,
+/// unless a test changes them.
+Map<String, String> _lvsNote({
+  String? title,
+  String itemId = '0',
+  String bulkEdit = '1',
+}) => {
+  'groupID': '900101',
+  'fixedData': jsonEncode({
+    'title': title ?? _lvsTitle('Testnotitie'),
+    'assignees': [],
+  }),
+  'variableData': '{"900601":"Testnotitie."}',
+  'itemID': itemId,
+  'userID': '900001',
+  'catID': '900401',
+  'private': '0',
+  'filesToDelete': '{}',
+  'createDate': '1917072000',
+  'toolbarSide': 'left',
+  'bulkEdit': bulkEdit,
+  'bulkPupils': '[]',
+  'gotoAfterItemSave': 'catitems',
+  'refreshPupilNotes': '0',
+  'filesToCopy': '{}',
+  'referenceId': 'undefined',
+};
+
+/// The params of the edit of LVS note [id] (#261).
+Map<String, String> _lvsEdit(int id, {String? title}) =>
+    _lvsNote(itemId: '$id', bulkEdit: '0', title: title);
+
+/// The params of the delete of LVS note [id] (#262).
+Map<String, String> _lvsDelete(int id) => {
+  'itemID': '$id',
+  'itemType': '1',
+  'catID': '900401',
+};
+
+/// Sends the LVS dispatcher [command] bare through [guard], as the write
+/// methods of #260 to #262 will.
+Future<Response<String>> _lvsPost(
+  _Smartschool server,
+  LiveWireGuard guard,
+  String command,
+) => _dio(server, guard).post<String>(
+  '/?module=LVS&file=dispatcher',
+  data: {'command': command},
+  options: Options(contentType: Headers.formUrlEncodedContentType),
+);
+
+/// The save of a new LVS note with [params] (#260).
+String _lvsSaveCommand(Map<String, String> params) =>
+    _lvsCommand('lvs_pupils', 'savePupilNotes', params);
+
+/// The edit of an LVS note with [params] (#261).
+String _lvsEditCommand(Map<String, String> params) =>
+    _lvsCommand('lvs_pupils', 'editPupilNotes', params);
+
+/// The delete of an LVS note with [params] (#262).
+String _lvsDeleteCommand(Map<String, String> params) =>
+    _lvsCommand('lvs_items', 'delItem', params);
+
+/// A client of [server] whose guard has the test pupil [pupil] (#258), and,
+/// when [search], has searched for its text through LvsService.
+Future<(LvsService, LiveWireGuard)> _lvsWriteRun(
+  _Smartschool server, {
+  LvsWritePupil? pupil = _lvsWritePupil,
+  bool search = true,
+  int maxLvsNoteSaves = 3,
+}) async {
+  final (client, guard) = await _guardedClient(
+    server,
+    lvsWritePupil: pupil,
+    maxLvsNoteSaves: maxLvsNoteSaves,
+  );
+  final lvs = LvsService(client);
+  if (search && pupil != null) await lvs.searchPupils(pupil.search);
+  return (lvs, guard);
+}
 
 /// An [IntradeskService] on a guarded client of [server] (#128), which has
 /// read the root and "2. SMA" through the guard, and allowed the test folder
@@ -5117,6 +5268,358 @@ void main() {
 
       expect(server.log, isEmpty);
       expect(_violations(guard), everyElement(contains('another host')));
+    });
+  });
+
+  group('LVS writes (#258)', () {
+    test('lets out the save, the edit and the delete of the run\'s note of '
+        'the test pupil, each of the ID the LVS answered last', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, guard) = await _lvsWriteRun(server);
+
+      expect(guard.lvsWriteTarget, (pupilId: 900001, classId: 900101));
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+      expect(guard.lvsNotesWritten, {900321});
+      // An edit gives the note a new ID (#261): the old one goes.
+      await _lvsPost(
+        server,
+        guard,
+        _lvsEditCommand(_lvsEdit(900321, title: _lvsTitle('Nieuwe titel'))),
+      );
+      expect(guard.lvsNotesWritten, {900322});
+      await _lvsPost(server, guard, _lvsDeleteCommand(_lvsDelete(900322)));
+      expect(guard.lvsNotesWritten, isEmpty);
+
+      expect(guard.lvsNoteSaves, 1);
+      expect(guard.lvsNoteEdits, 1);
+      expect(guard.lvsNoteDeletes, 1);
+      expect(server.log, [
+        'GET /LVS/Spotlight?searchVal=janssens',
+        for (var i = 0; i < 3; i++) 'POST /?module=LVS&file=dispatcher',
+      ]);
+      expect(guard.violations, isEmpty);
+    });
+
+    test('refuses every LVS write when the run names no test pupil', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (lvs, guard) = await _lvsWriteRun(server, pupil: null);
+      await lvs.searchPupils('janssens');
+
+      for (final command in [
+        _lvsSaveCommand(_lvsNote()),
+        _lvsEditCommand(_lvsEdit(900301)),
+        _lvsDeleteCommand(_lvsDelete(900301)),
+      ]) {
+        await expectLater(
+          _lvsPost(server, guard, command),
+          throwsA(isA<DioException>()),
+        );
+      }
+
+      expect(guard.lvsWriteTarget, isNull);
+      expect(server.log, ['GET /LVS/Spotlight?searchVal=janssens']);
+      expect(_violations(guard), [
+        for (var i = 0; i < 3; i++)
+          allOf(
+            contains('writes no LVS note in this run'),
+            contains(lvsWritePupilVariable),
+          ),
+      ]);
+    });
+
+    test('refuses an LVS write until a search for the test pupil\'s text '
+        'answered it, and when the searches for it answered no pupil, '
+        'several, one of another class, or different pupils', () async {
+      final cases =
+          <(String, LvsWritePupil, List<String> Function(String one))>[
+            // No search yet, or only one for another text.
+            ('no search', _lvsWritePupil, (_) => const []),
+            (
+              'another text',
+              const LvsWritePupil(search: 'peeters', classId: 900101),
+              (one) => [one],
+            ),
+            // No pupil, several, one of another class.
+            (
+              'no pupil',
+              _lvsWritePupil,
+              (_) => [_lvsFixture('spotlight/search_none.json')],
+            ),
+            (
+              'several',
+              _lvsWritePupil,
+              (_) => [_lvsFixture('spotlight/search_several.json')],
+            ),
+            (
+              'another class',
+              const LvsWritePupil(search: 'janssens', classId: 900102),
+              (one) => [one],
+            ),
+            // The pupil first, then another pupil, or no answer it can read.
+            (
+              'different pupils',
+              _lvsWritePupil,
+              (one) => [one, one.replaceAll('900001', '900002')],
+            ),
+            ('an unreadable answer', _lvsWritePupil, (one) => [one, '<html>']),
+          ];
+      for (final (why, pupil, answers) in cases) {
+        final server = _Smartschool(replyForm: _replyFormFromOwn);
+        final (lvs, guard) = await _lvsWriteRun(
+          server,
+          pupil: pupil,
+          search: false,
+        );
+        for (final answer in answers(server.lvsSearchAnswer)) {
+          server.lvsSearchAnswer = answer;
+          try {
+            await lvs.searchPupils('janssens');
+          } on SmartschoolLvsError {
+            // The library refuses the HTML page; the guard saw it.
+          }
+        }
+
+        await expectLater(
+          _lvsPost(server, guard, _lvsSaveCommand(_lvsNote())),
+          throwsA(isA<DioException>()),
+          reason: why,
+        );
+
+        expect(guard.lvsWriteTarget, isNull, reason: why);
+        expect(
+          server.log.where((line) => line.startsWith('POST')),
+          isEmpty,
+          reason: why,
+        );
+        expect(_violations(guard), [
+          contains('only for the test pupil that a pupil search'),
+        ], reason: why);
+      }
+    });
+
+    test('refuses an LVS write that is not one of the run\'s note of the '
+        'test pupil, as the library sends it', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, guard) = await _lvsWriteRun(server, maxLvsNoteSaves: 2);
+      // The run's note, 900321.
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+      final note = _lvsEdit(900321);
+
+      final refused = <(String, String, String)>[
+        // Another pupil or class.
+        (
+          'another pupil',
+          _lvsSaveCommand({..._lvsNote(), 'userID': '900002'}),
+          'for another pupil or class',
+        ),
+        (
+          'another class',
+          _lvsEditCommand({...note, 'groupID': '900102'}),
+          'for another pupil or class',
+        ),
+        // Other pupils, assignees, a title not after the run.
+        (
+          'bulk pupils',
+          _lvsSaveCommand({..._lvsNote(), 'bulkPupils': '[900002]'}),
+          'for other pupils too',
+        ),
+        (
+          'assignees',
+          _lvsEditCommand({
+            ...note,
+            'fixedData': jsonEncode({
+              'title': _lvsTitle('Testnotitie'),
+              'assignees': [900201],
+            }),
+          }),
+          'assigns the LVS note to someone',
+        ),
+        (
+          'a title without the run\'s tag',
+          _lvsSaveCommand(_lvsNote(title: '$liveLvsNotePrefix Testnotitie')),
+          'does not start with',
+        ),
+        (
+          'the title of another run',
+          _lvsSaveCommand(
+            _lvsNote(
+              title: '$liveLvsNotePrefix run-20261001-120000-ffff Testnotitie',
+            ),
+          ),
+          'does not start with',
+        ),
+        // A save of a note there is already, of attachments, the long answer.
+        (
+          'itemID',
+          _lvsSaveCommand({..._lvsNote(), 'itemID': '900301'}),
+          'has itemID 0',
+        ),
+        (
+          'filesToCopy',
+          _lvsSaveCommand({
+            ..._lvsNote(),
+            'filesToCopy': '{"900701":"Testbijlage.pdf"}',
+          }),
+          'filesToCopy',
+        ),
+        (
+          'refreshPupilNotes',
+          _lvsSaveCommand({..._lvsNote(), 'refreshPupilNotes': '1'}),
+          'refreshPupilNotes',
+        ),
+        (
+          'a param more',
+          _lvsSaveCommand({..._lvsNote(), 'viewed': '1'}),
+          'a param that savePupilNotes does not take',
+        ),
+        // A note the run did not write (category.xml's), or not so.
+        (
+          'another note',
+          _lvsEditCommand(_lvsEdit(900301)),
+          'the run did not write',
+        ),
+        (
+          'another note',
+          _lvsDeleteCommand(_lvsDelete(900301)),
+          'the run did not write',
+        ),
+        (
+          'bulkEdit',
+          _lvsEditCommand({...note, 'bulkEdit': '1'}),
+          'has bulkEdit 0',
+        ),
+        (
+          'another category',
+          _lvsDeleteCommand({..._lvsDelete(900321), 'catID': '900402'}),
+          'another category',
+        ),
+        (
+          'a class note',
+          _lvsDeleteCommand({..._lvsDelete(900321), 'itemType': '2'}),
+          'itemType 1',
+        ),
+        // Not the one command of its request.
+        (
+          'two commands',
+          _lvsDeleteCommand(_lvsDelete(900321)).replaceFirst(
+            '</request>',
+            '<command><subsystem>lvs_items</subsystem><action>delItem'
+                '</action><params/></command></request>',
+          ),
+          'changes nothing in the LVS',
+        ),
+      ];
+      for (final (why, command, _) in refused) {
+        await expectLater(
+          _lvsPost(server, guard, command),
+          throwsA(isA<DioException>()),
+          reason: why,
+        );
+      }
+      // A second save is the last the run may make; a third is one more.
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+      await expectLater(
+        _lvsPost(server, guard, _lvsSaveCommand(_lvsNote())),
+        throwsA(isA<DioException>()),
+      );
+
+      expect(guard.lvsNotesWritten, {900321, 900322});
+      expect(guard.lvsNoteSaves, 2);
+      expect(guard.lvsNoteEdits, 0);
+      expect(guard.lvsNoteDeletes, 0);
+      expect(server.log, [
+        'GET /LVS/Spotlight?searchVal=janssens',
+        'POST /?module=LVS&file=dispatcher',
+        'POST /?module=LVS&file=dispatcher',
+      ]);
+      final violations = _violations(guard);
+      expect(violations, [
+        for (final (_, _, reason) in refused) contains(reason),
+        contains('saves at most 2 LVS notes'),
+      ]);
+      // A refusal names params, never a value of the note.
+      for (final violation in violations) {
+        expect(violation, isNot(contains('9000')));
+        expect(violation, isNot(contains('Testnotitie')));
+      }
+    });
+
+    test('refuses an edit or a delete of an ID the LVS changed or took off: '
+        'an older ID of an edited note, a deleted note', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, guard) = await _lvsWriteRun(server);
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+      await _lvsPost(server, guard, _lvsEditCommand(_lvsEdit(900321)));
+
+      await expectLater(
+        _lvsPost(server, guard, _lvsEditCommand(_lvsEdit(900321))),
+        throwsA(isA<DioException>()),
+      );
+      await expectLater(
+        _lvsPost(server, guard, _lvsDeleteCommand(_lvsDelete(900321))),
+        throwsA(isA<DioException>()),
+      );
+      await _lvsPost(server, guard, _lvsDeleteCommand(_lvsDelete(900322)));
+      await expectLater(
+        _lvsPost(server, guard, _lvsDeleteCommand(_lvsDelete(900322))),
+        throwsA(isA<DioException>()),
+      );
+      await expectLater(
+        _lvsPost(server, guard, _lvsEditCommand(_lvsEdit(900322))),
+        throwsA(isA<DioException>()),
+      );
+
+      expect(guard.lvsNotesWritten, isEmpty);
+      expect(server.log.where((line) => line.startsWith('POST')), hasLength(3));
+      expect(_violations(guard), [
+        for (var i = 0; i < 4; i++) contains('the run did not write'),
+      ]);
+    });
+
+    test('a note of the run that a read of the test pupil\'s notes lists may '
+        'be written, once a save went out: an edit whose answer the guard '
+        'could not read', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn)
+        // The run's note under the ID that the edit gave it: the first note
+        // of category.xml, with the run's title.
+        ..lvsCategoryAnswer = _lvsFixture('notes/category.xml')
+            .replaceAll('900301', '900322')
+            .replaceFirst('Testnotitie over de les.', _lvsTitle('Testnotitie'));
+      final (lvs, guard) = await _lvsWriteRun(server);
+      Future<void> read() => lvs.getNotes(
+        pupilId: 900001,
+        classId: 900101,
+        categoryId: 900401,
+        schoolYear: LvsSchoolYear.starting(2030),
+      );
+
+      // Before a save, a read takes no note for the run's.
+      await read();
+      expect(guard.lvsNotesWritten, isEmpty);
+
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+      // The edit is answered with the LVS's 302 to the start page (#263).
+      server.lvsWriteAnswers.add(
+        ResponseBody.fromString(
+          '',
+          302,
+          headers: {
+            'location': ['/?module=Homepage'],
+          },
+        ),
+      );
+      try {
+        await _lvsPost(server, guard, _lvsEditCommand(_lvsEdit(900321)));
+      } on DioException {
+        // A 302 to a POST: Dio does not follow it.
+      }
+      expect(guard.lvsNotesWritten, {900321});
+      await read();
+      expect(guard.lvsNotesWritten, {900321, 900322});
+      await _lvsPost(server, guard, _lvsDeleteCommand(_lvsDelete(900322)));
+
+      expect(guard.lvsNotesWritten, {900321});
+      expect(guard.violations, isEmpty);
     });
   });
 

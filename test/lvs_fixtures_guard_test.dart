@@ -322,6 +322,21 @@ const lvsFixtureKinds = <LvsFixtureKind>[
     idFields: {'codeKey'},
     extraFields: _absencePeriodLabels,
   ),
+  LvsFixtureKind(
+    folder: 'notewrites',
+    about:
+        'Answers of the XML dispatcher to the writes of a note (#258): the '
+        'short answer to a save (lvs_pupils/savePupilNotes, #260) or an edit '
+        '(lvs_pupils/editPupilNotes, #261) with refreshPupilNotes 0, action '
+        'showStartPage; and the answer to a delete (lvs_items/delItem, #262), '
+        'action updateDelItems.',
+    // As in `notes`: `studierichting` describes a class, `title` is a note's
+    // title, `fileName` the name of an attachment. A pupilnote's
+    // `userName` and `groupName` are common.
+    nameFields: {'studierichting', 'classDesc'},
+    textFields: {'title', 'fileName'},
+    extraFields: _dispatcherNoteFields,
+  ),
 ];
 
 /// The labels of the periods of an `absences` fixture: the keys of its
@@ -356,18 +371,34 @@ final _schoolYearKey = RegExp(r'^\d{4}-\d{4}$');
 /// (3, 4, 5); [5] optionValue, the options' text for a choice and an
 /// unknown type, JSON of the attachments for 6 (a map from file IDs to
 /// `{fileName, ...}`).
+///
+/// The short answer to a write of a note, `showStartPage` (#258), holds its
+/// notes in the `notes` of each `pupilnote` of its `pupilnotes`, with the
+/// same children.
 Iterable<LvsField> _dispatcherNoteFields(Object? document) sync* {
   if (document is! XmlDocument) return;
   for (final action in document.findAllElements('action')) {
     final parts = action.childElements.toList();
     if (parts.length < 3) continue;
+    final content = parts[2].childElements.firstOrNull;
+    if (content == null) continue;
+    if (parts[1].innerText.trim() == 'showStartPage') {
+      final pupilNotes =
+          content.getElement('pupilnotes')?.childElements ?? const [];
+      for (final (p, pupilNote) in pupilNotes.indexed) {
+        final notes = pupilNote.getElement('notes')?.childElements ?? const [];
+        for (final (n, note) in notes.indexed) {
+          yield* _dispatcherNoteFieldsOf(note, 'pupilnotes[$p] notes note[$n]');
+        }
+      }
+      continue;
+    }
     final notesAt = switch (parts[1].innerText.trim()) {
       'renderPupilNotes' => 10,
       'renderPupilAllNotes' => 7,
       _ => null,
     };
-    final content = parts[2].childElements.firstOrNull;
-    if (notesAt == null || content == null) continue;
+    if (notesAt == null) continue;
     final contentParts = content.childElements.toList();
     // The pupil ([3]) and, for renderPupilNotes, the category ([4]).
     for (final i in notesAt == 10 ? const [3, 4] : const [3]) {
@@ -380,44 +411,52 @@ Iterable<LvsField> _dispatcherNoteFields(Object? document) sync* {
       }
     }
     if (notesAt >= contentParts.length) continue;
-    const notePositions = {
-      0: LvsFieldType.id,
-      1: LvsFieldType.id,
-      2: LvsFieldType.id,
-      3: LvsFieldType.id,
-      4: LvsFieldType.text,
-      6: LvsFieldType.name,
-      14: LvsFieldType.name,
-      15: LvsFieldType.id,
-      17: LvsFieldType.id,
-      21: LvsFieldType.name,
-      22: LvsFieldType.name,
-    };
     for (final (n, note) in contentParts[notesAt].childElements.indexed) {
-      final values = note.childElements.toList();
-      final where = 'content[$notesAt] note[$n]';
-      for (final MapEntry(key: i, value: type) in notePositions.entries) {
-        if (i < values.length) {
-          yield LvsField('$where child [$i]', type, values[i].innerText);
-        }
+      yield* _dispatcherNoteFieldsOf(note, 'content[$notesAt] note[$n]');
+    }
+  }
+}
+
+/// The fields of one note of the XML dispatcher, by position (see
+/// [_dispatcherNoteFields]); [where] says where the note is.
+Iterable<LvsField> _dispatcherNoteFieldsOf(
+  XmlElement note,
+  String where,
+) sync* {
+  const notePositions = {
+    0: LvsFieldType.id,
+    1: LvsFieldType.id,
+    2: LvsFieldType.id,
+    3: LvsFieldType.id,
+    4: LvsFieldType.text,
+    6: LvsFieldType.name,
+    14: LvsFieldType.name,
+    15: LvsFieldType.id,
+    17: LvsFieldType.id,
+    21: LvsFieldType.name,
+    22: LvsFieldType.name,
+  };
+  final values = note.childElements.toList();
+  for (final MapEntry(key: i, value: type) in notePositions.entries) {
+    if (i < values.length) {
+      yield LvsField('$where child [$i]', type, values[i].innerText);
+    }
+  }
+  if (values.length > 10) {
+    for (final (h, entry) in values[10].childElements.indexed) {
+      final entryParts = entry.childElements.toList();
+      if (entryParts.length > 1) {
+        yield LvsField(
+          '$where history[$h] child [1]',
+          LvsFieldType.name,
+          entryParts[1].innerText,
+        );
       }
-      if (values.length > 10) {
-        for (final (h, entry) in values[10].childElements.indexed) {
-          final entryParts = entry.childElements.toList();
-          if (entryParts.length > 1) {
-            yield LvsField(
-              '$where history[$h] child [1]',
-              LvsFieldType.name,
-              entryParts[1].innerText,
-            );
-          }
-        }
-      }
-      if (values.length > 11) {
-        for (final (f, field) in values[11].childElements.indexed) {
-          yield* _dispatcherFieldFields(field, '$where field[$f]');
-        }
-      }
+    }
+  }
+  if (values.length > 11) {
+    for (final (f, field) in values[11].childElements.indexed) {
+      yield* _dispatcherFieldFields(field, '$where field[$f]');
     }
   }
 }
@@ -1382,6 +1421,43 @@ void main() {
       expect(problems.join('\n'), contains('motivation'));
       expect(problems.join('\n'), isNot(contains('Onbekende')));
       expect(problems.join('\n'), isNot(contains('Ziek')));
+    });
+
+    test('checks the notes of the short answer to a write of a note by '
+        'position (#258), without the values', () {
+      final kind = lvsFixtureKinds.singleWhere((k) => k.folder == 'notewrites');
+      // The children are unnamed (`<v>`), so only their positions tell what
+      // they hold: [0] itemID, [4] title, [6] author.
+      String answer(String id, String title, String author) =>
+          '''
+<server><response><status>ok</status><actions><action>
+  <subsystem>lvs_views</subsystem><command>showStartPage</command>
+  <data><content><check>1</check><pupilnotes><pupilnote>
+    <notes><note><v>$id</v><v>900101</v><v>900001</v><v>900401</v>
+      <v>$title</v><v>1917072000</v><v>$author</v></note></notes>
+  </pupilnote></pupilnotes></content></data>
+</action></actions></response></server>''';
+
+      expect(
+        lvsFixtureProblems(
+          'test/fixtures/lvs/notewrites/a.xml',
+          answer('900321', 'Testnotitie.', 'Jan Janssens'),
+          testFakes,
+          kind: kind,
+        ),
+        isEmpty,
+      );
+      final problems = lvsFixtureProblems(
+        'test/fixtures/lvs/notewrites/a.xml',
+        answer('12345', 'Gesprek over de leerling.', unknown),
+        testFakes,
+        kind: kind,
+      );
+      expect(problems, hasLength(3));
+      expect(problems.join('\n'), contains('pupilnotes[0] notes note[0]'));
+      expect(problems.join('\n'), isNot(contains('12345')));
+      expect(problems.join('\n'), isNot(contains('Gesprek')));
+      expect(problems.join('\n'), isNot(contains('Onbekende')));
     });
 
     test('takes a school year as a key of the absences for no label, and '

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-written for #258 (doc/lvs-privacy.md), in the shape the research of
+  #262 wrote down: the answer of the XML dispatcher to a delete of a pupil's
+  note (lvs_items/delItem), the action updateDelItems. The LVS answers check
+  1 for the current ID of a note, and for an older ID of an edited note too
+  (which it does not delete). The guard tests of the live suite give it the
+  ID of the run's note.
+-->
+<server>
+  <response>
+    <status>ok</status>
+    <actions>
+      <action>
+        <subsystem>lvs</subsystem>
+        <command>updateDelItems</command>
+        <data>
+          <handler>
+            <check>1</check>
+            <itemID>900321</itemID>
+            <itemType>1</itemType>
+          </handler>
+        </data>
+      </action>
+    </actions>
+  </response>
+</server>

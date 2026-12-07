@@ -6,6 +6,7 @@ import '../models/lvs_models.dart';
 import '../models/lvs_plan_models.dart';
 import '../models/lvs_results_models.dart';
 import '../models/lvs_template_models.dart';
+import '../models/lvs_write_models.dart';
 import '../session.dart';
 import 'lvs_absence_answers.dart';
 import 'lvs_note_answers.dart';
@@ -13,6 +14,7 @@ import 'lvs_plan_answers.dart';
 import 'lvs_result_answers.dart';
 import 'lvs_template_answers.dart';
 import 'lvs_wire.dart';
+import 'lvs_write_answers.dart';
 
 export '../models/lvs_absence_models.dart';
 export '../models/lvs_models.dart';
@@ -20,6 +22,7 @@ export '../models/lvs_plan_models.dart';
 export '../models/lvs_results_models.dart';
 export '../models/lvs_template_models.dart';
 export '../models/lvs_time.dart' show lvsDayOf;
+export '../models/lvs_write_models.dart' show LvsFieldValue, LvsNoteRef;
 
 /// Reads Smartschool's pupil tracking system (LVS, "leerlingvolgsysteem",
 /// `/?module=LVS`) **as the logged-in teacher** (#160): finds a pupil by
@@ -34,7 +37,8 @@ export '../models/lvs_time.dart' show lvsDayOf;
 /// may use the LVS, and [checkAccessDetails] how many classes it may see
 /// there (#184). [getNoteTemplate] reads the fields of a note category, and
 /// [getCategoryRights] where the account may write (#259): the school's
-/// configuration, no pupil.
+/// configuration, no pupil. [addNote] writes a new note in a pupil's file
+/// (#260), after it checked both.
 ///
 /// ```dart
 /// final lvs = LvsService(client);
@@ -60,12 +64,13 @@ export '../models/lvs_time.dart' show lvsDayOf;
 /// }
 /// ```
 ///
-/// **Only reads, by an allowlist.** The LVS has writes right next to its
-/// reads, some on the same URL (`PUT /LVS/Message`, `PUT /LVS/Watch`,
-/// `setLastPupil`, which the web client sends for every pupil it shows, the
-/// "viewed" flags, the edit locks). The service sends only its reads, each
-/// on an explicit list (method, path, query and form fields), and refuses
-/// any other request before it is sent
+/// **Reads, and the writes of a note, by allowlists.** The LVS has writes
+/// right next to its reads, some on the same URL (`PUT /LVS/Message`,
+/// `PUT /LVS/Watch`, `setLastPupil`, which the web client sends for every
+/// pupil it shows, the "viewed" flags, the edit locks). The service sends
+/// only its reads, each on an explicit list (method, path, query and form
+/// fields), and the writes of a note on a list of their own ([addNote],
+/// #258), and refuses any other request before it is sent
 /// ([SmartschoolLvsRequestNotAllowedError]). It never sends what the web
 /// client sends "on the side" either: reading a pupil's file here does not
 /// make it the last pupil the account viewed, and marks nothing as seen.
@@ -90,6 +95,8 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   answered with `renderCatParamsObject`, and [getCategoryRights]:
 ///   `POST /?module=LVS&file=jqDispatcher_settings&function=getCategories`,
 ///   answered with JSON as text (#259);
+/// - [addNote]: those two reads, then the same dispatcher with
+///   `lvs_pupils/savePupilNotes`, answered with `showStartPage` (#260);
 /// - the results (#162): the GETs of the results app that the file's
 ///   "Resultaten" section shows, `/LVS/Results/getConfiguration`,
 ///   `getperiods`, `getcourses`, `getevaluationsofuser`, `getfeedback` and
@@ -135,6 +142,10 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   is what the results app takes for "no access" (#162): with
 ///   [checkAccess] `true`, the account may use the LVS but not see the
 ///   pupil's results.
+/// - [SmartschoolLvsNoWriteRightError] (a
+///   [SmartschoolLvsAccessDeniedError]): [addNote] found that the account
+///   may not write a note in the category for a pupil of the class.
+///   Nothing was sent.
 /// - [SmartschoolLvsPupilNotFoundError] (a [SmartschoolLvsError]):
 ///   [getPupilFile] or [getNotes] got the LVS's placeholder pupil: it knows
 ///   no pupil of that ID in that class that the account may see; and
@@ -142,7 +153,7 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   pupil's file with that placeholder (#190).
 /// - [SmartschoolLvsCategoryNotFoundError] (a [SmartschoolLvsError]):
 ///   [getNotes] got no category: the LVS knows no category of notes of that
-///   ID.
+///   ID; [addNote]: the LVS's categories list none of that ID.
 /// - [SmartschoolLvsRequestNotAllowedError] (a [SmartschoolLvsError]): the
 ///   service refused to send a request that is not one of its reads (a bug
 ///   of the library). Nothing was sent.
@@ -150,12 +161,15 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   service cannot use (another HTTP status than `200`, an HTML page,
 ///   invalid JSON, an unknown shape). Never an empty result.
 /// - [SmartschoolSessionExpiredError]: Smartschool did not accept the
-///   session, also after the client logged in again and retried once.
+///   session, also after the client logged in again and retried once; for
+///   the write of [addNote], at once: a write is never sent again.
 /// - Another [SmartschoolAuthenticationError]: logging in again failed.
 /// - [SmartschoolConnectionError]: Smartschool could not be reached.
 /// - [ArgumentError]: a blank search text, an ID that is not positive, a
 ///   school year that ends before it starts, or a page number, page size or
-///   cap that is not positive, before anything is sent.
+///   cap that is not positive, before anything is sent; for [addNote], a
+///   blank title or a value that does not fit the category's template,
+///   before the note is sent.
 class LvsService {
   final LvsWire _wire;
 
@@ -473,6 +487,292 @@ class LvsService {
     );
     return LvsTemplateAnswers.rights(LvsWire.json(response, read));
   }
+
+  // ---------------------------------------------------------------------------
+  // Writes of a note (#260)
+  // ---------------------------------------------------------------------------
+  //
+  // The LVS checks less than its web client (#258): it saved a note without
+  // a title, without its mandatory fields, and in a category without the
+  // write right. So the library checks them, with the two reads above,
+  // before it sends the write. The write goes out once, by the allowlist of
+  // writes (LvsWire.writes): for one pupil, assigned to no one.
+
+  /// Writes a new note in category [categoryId] of the file of pupil
+  /// [pupilId] in class [classId] (#260), titled [title], with [values] for
+  /// the fields of the category's template by their [LvsTemplateField.paramId],
+  /// on [day] (today when not given), confidential when [isConfidential].
+  /// Returns the note's ID as the LVS answered it ([LvsNoteRef]).
+  ///
+  /// ```dart
+  /// final template = await lvs.getNoteTemplate(categoryId: categoryId);
+  /// final ref = await lvs.addNote(
+  ///   pupilId: pupil.pupilId,
+  ///   classId: pupil.classId,
+  ///   categoryId: categoryId,
+  ///   title: 'Gesprek',
+  ///   values: {
+  ///     901: LvsFieldValue.text('...'),
+  ///     902: LvsFieldValue.richText('<p>...</p>'),
+  ///     903: LvsFieldValue.option(911), // a radio or a select
+  ///     904: LvsFieldValue.options([912, 913]), // check boxes
+  ///     905: LvsFieldValue.date(DateTime(2030, 10, 1)),
+  ///   },
+  /// );
+  /// ```
+  ///
+  /// **Checks first.** The LVS itself checks none of these (#258), so the
+  /// library does, and sends nothing when one fails:
+  /// - every ID is positive, and the [title] is not blank: the library
+  ///   always asks for a title, whether the school requires one or not (its
+  ///   setting is only in the LVS page, some 300 KB); an [ArgumentError],
+  ///   before any request;
+  /// - the account may write a note in the category for a pupil of the class
+  ///   ([getCategoryRights], [LvsCategoryRights.canWrite]): a
+  ///   [SmartschoolLvsNoWriteRightError] when not, a
+  ///   [SmartschoolLvsCategoryNotFoundError] when the LVS lists no category
+  ///   of that ID;
+  /// - every key of [values] is a field of the category's template
+  ///   ([getNoteTemplate]), each value fits its field's type (see
+  ///   [LvsFieldValue]), an option is one of its field's, a heading and a
+  ///   field of a type the library does not know get no value, and every
+  ///   mandatory field has one (a text or a rich text that is not blank,
+  ///   at least one check box): an [ArgumentError]. Its message names the
+  ///   field by its place in the template (`template.fields[2]`) and its
+  ///   type, never a value, a label or an ID.
+  ///
+  /// [classId] is the pupil's class, as [searchPupils] or [getPupilFile]
+  /// give it: the write right is checked for it. The library does not check
+  /// that the pupil is in it.
+  ///
+  /// **The fields.** A field left out of [values] is stored empty: the
+  /// library does not fill in the template's defaults, as the web client's
+  /// form does ([LvsTemplateField.defaultValue]). Attachments are not
+  /// written yet (#263): an attachment field is left out (the note has none
+  /// there), and a category with a mandatory attachment field is refused.
+  ///
+  /// **The day.** The note's day is the year, month and day of [day], as
+  /// `DateTime(2030, 10, 1)` gives them (its time and time zone are not
+  /// used), sent as noon of that day in Belgian time; today when `null`,
+  /// sent as the moment of the call. The LVS keeps the day of a new note
+  /// and sets its time to the moment it saves it (seen live, #260):
+  /// [LvsNote.date] reads back as that day, at that time. Whether a teacher
+  /// may date a note other than today is the school's setting, which the
+  /// web client follows and the LVS did not (it saved a past day for a full
+  /// admin account).
+  ///
+  /// **One write, once.** After the two reads, one request: the dispatcher's
+  /// `lvs_pupils/savePupilNotes`, as the web client saves a new note
+  /// (`groupID`, `fixedData` `{"title", "assignees": []}`, `variableData`
+  /// with the values by param ID, `itemID` `0`, `userID`, `catID`, `private`,
+  /// `filesToDelete` `{}`, `createDate`, `toolbarSide` `left`, `bulkEdit`
+  /// `1`, `bulkPupils` `[]`, `gotoAfterItemSave` `catitems`,
+  /// `refreshPupilNotes` `0`, `filesToCopy` `{}`, `referenceId` `undefined`,
+  /// as the web client sends it). The note is for that one pupil (no other
+  /// pupils get it) and assigned to no one (who would be notified). The
+  /// write goes out once: when Smartschool refuses the session for it, a
+  /// [SmartschoolSessionExpiredError], without logging in and sending it
+  /// again (a second note); the client's next request logs in first.
+  /// Whether the LVS notifies anyone of a new note (the pupil's followers,
+  /// the class's teachers) was not captured.
+  ///
+  /// **The answer.** The LVS answers with a short list of the notes it
+  /// wrote, one per pupil (`showStartPage`), from which the note's ID is
+  /// read. An answer without the note of that pupil in that category, with
+  /// more than one, or that does not confirm the save, is a
+  /// [SmartschoolLvsError]: the note may have been saved all the same, so
+  /// read the category ([getNotes]) before writing it again. A refusal of
+  /// the LVS (`403`, a redirect to the start page) is a
+  /// [SmartschoolLvsAccessDeniedError].
+  Future<LvsNoteRef> addNote({
+    required int pupilId,
+    required int classId,
+    required int categoryId,
+    required String title,
+    Map<int, LvsFieldValue> values = const {},
+    DateTime? day,
+    bool isConfidential = false,
+  }) async {
+    _checkId(pupilId, 'pupilId');
+    _checkId(classId, 'classId');
+    _checkId(categoryId, 'categoryId');
+    final noteTitle = title.trim();
+    if (noteTitle.isEmpty) {
+      throw ArgumentError('The title of a note must not be blank.', 'title');
+    }
+    final createDate = day == null
+        ? DateTime.now().millisecondsSinceEpoch ~/ 1000
+        : lvsUnixSecondsOfDay(day, hour: 12);
+    if (createDate <= 0) {
+      throw ArgumentError('The day must be after 1 January 1970.', 'day');
+    }
+
+    final rights = await getCategoryRights();
+    if (rights.category(categoryId) == null) {
+      throw SmartschoolLvsCategoryNotFoundError(
+        'The LVS lists no note category of that ID: no note was written.',
+        pupilId: pupilId,
+        classId: classId,
+        categoryId: categoryId,
+      );
+    }
+    if (!rights.canWrite(categoryId: categoryId, classId: classId)) {
+      throw SmartschoolLvsNoWriteRightError(
+        'The account may not write a note in that category for a pupil of '
+        'that class (the LVS lists no write right for it, or the category is '
+        'deleted). Nothing was sent.',
+        categoryId: categoryId,
+        classId: classId,
+      );
+    }
+    final template = await getNoteTemplate(categoryId: categoryId);
+    final variableData = _variableData(template, values);
+
+    const write = LvsWire.saveNote;
+    final response = await _wire.dispatchWrite(write, {
+      'groupID': '$classId',
+      'fixedData': jsonEncode({'title': noteTitle, 'assignees': <Object>[]}),
+      'variableData': jsonEncode(variableData),
+      'itemID': '0',
+      'userID': '$pupilId',
+      'catID': '$categoryId',
+      'private': isConfidential ? '1' : '0',
+      'filesToDelete': '{}',
+      'createDate': '$createDate',
+      'toolbarSide': 'left',
+      'bulkEdit': '1',
+      'bulkPupils': '[]',
+      'gotoAfterItemSave': 'catitems',
+      'refreshPupilNotes': '0',
+      'filesToCopy': '{}',
+      // The web client's unset value, sent as text; what it is for was not
+      // found (#260).
+      'referenceId': 'undefined',
+    });
+    final content = LvsWire.dispatcherContent(
+      response,
+      write,
+      answer: 'showStartPage',
+    );
+    final noteId = LvsWriteAnswers.writtenNoteId(
+      content,
+      write,
+      pupilId: pupilId,
+      categoryId: categoryId,
+    );
+    return LvsNoteRef(
+      noteId: noteId,
+      pupilId: pupilId,
+      classId: classId,
+      categoryId: categoryId,
+    );
+  }
+
+  /// The `variableData` of a new note of [template] with [values] (#260):
+  /// the value of each field as the LVS takes it, by its param ID, in the
+  /// template's order; the fields without a value left out (the LVS stores
+  /// them empty).
+  ///
+  /// Throws an [ArgumentError] for [values] that do not fit [template] (see
+  /// [addNote]). Its message names a field by its place in the template and
+  /// its type, never a value, a label or an ID.
+  static Map<String, String> _variableData(
+    LvsNoteTemplate template,
+    Map<int, LvsFieldValue> values,
+  ) {
+    final fields = template.fields;
+    final known = {for (final field in fields) field.paramId};
+    if (!values.keys.every(known.contains)) {
+      throw ArgumentError(
+        "values holds a param ID that is not a field of the category's "
+            'template.',
+        'values',
+      );
+    }
+    final data = <String, String>{};
+    for (final (i, field) in fields.indexed) {
+      final where = 'template.fields[$i] (type ${field.type.name})';
+      final value = values[field.paramId];
+      if (value == null) {
+        if (field.isMandatory && field.type != LvsNoteFieldType.heading) {
+          // #263: an attachment field takes files, uploaded first.
+          final why = field.type == LvsNoteFieldType.attachment
+              ? ': the library does not write attachments yet'
+              : '';
+          throw ArgumentError(
+            '$where is mandatory and has no value$why.',
+            'values',
+          );
+        }
+        continue;
+      }
+      switch (field.type) {
+        case LvsNoteFieldType.heading:
+          throw ArgumentError(
+            '$where is a heading: it takes no value.',
+            'values',
+          );
+        case LvsNoteFieldType.attachment:
+          // #263: the files of an attachment field, uploaded first.
+          throw ArgumentError(
+            '$where takes files, which the library does not write yet.',
+            'values',
+          );
+        case LvsNoteFieldType.unknown:
+          throw ArgumentError(
+            '$where is of a type the library does not know: it takes no '
+                'value.',
+            'values',
+          );
+        case LvsNoteFieldType.text ||
+            LvsNoteFieldType.richText ||
+            LvsNoteFieldType.radio ||
+            LvsNoteFieldType.checkbox ||
+            LvsNoteFieldType.select ||
+            LvsNoteFieldType.date:
+          break;
+      }
+      final parts = lvsFieldValueParts(value);
+      if (!parts.types.contains(field.type)) {
+        throw ArgumentError(
+          '$where does not take an LvsFieldValue.${parts.kind}.',
+          'values',
+        );
+      }
+      final options = {for (final option in field.options) option.id};
+      if (!parts.optionIds.every(options.contains)) {
+        throw ArgumentError(
+          'values holds an option for $where that is not one of its options.',
+          'values',
+        );
+      }
+      if (field.isMandatory && _isBlank(parts.text, parts.optionIds, field)) {
+        throw ArgumentError(
+          '$where is mandatory and its value is blank.',
+          'values',
+        );
+      }
+      data['${field.paramId}'] = parts.wire;
+    }
+    return data;
+  }
+
+  /// Whether the value of [field], with [text] (of a text or a rich text)
+  /// and [optionIds] (of check boxes), holds nothing, as a mandatory field
+  /// may not: a blank text, a rich text without text or a picture, no check
+  /// box ticked. An option and a date always hold something.
+  static bool _isBlank(
+    String? text,
+    List<int> optionIds,
+    LvsTemplateField field,
+  ) => switch (field.type) {
+    LvsNoteFieldType.text => (text ?? '').trim().isEmpty,
+    LvsNoteFieldType.richText =>
+      LvsWire.plainText(text ?? '').isEmpty &&
+          !(text ?? '').toLowerCase().contains('<img'),
+    LvsNoteFieldType.checkbox => optionIds.isEmpty,
+    _ => false,
+  };
 
   // ---------------------------------------------------------------------------
   // Results (#162)

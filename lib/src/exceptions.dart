@@ -3190,9 +3190,14 @@ class SmartschoolSkoreReportCommentSaveUnconfirmedError
 /// `status` other than `ok`): `toString()` does not print it, so an app
 /// decides what to do with it.
 ///
+/// The writes of a note (`LvsService.addNote`, #260) throw it too, for an
+/// answer to the write that the service cannot use, such as one without the
+/// note it wrote: the note may have been saved all the same.
+///
 /// The subtypes: [SmartschoolLvsAccessDeniedError] (the LVS refused the read
-/// to the account), [SmartschoolLvsPupilNotFoundError] (no pupil of that ID
-/// in that class that the account may see),
+/// to the account), with [SmartschoolLvsNoWriteRightError] (the account may
+/// not write the note; nothing was sent), [SmartschoolLvsPupilNotFoundError]
+/// (no pupil of that ID in that class that the account may see),
 /// [SmartschoolLvsCategoryNotFoundError] (no category of notes of that ID)
 /// and [SmartschoolLvsRequestNotAllowedError] (the service refused to send a
 /// request that is not one of its reads; nothing was sent).
@@ -3233,6 +3238,32 @@ class SmartschoolLvsAccessDeniedError extends SmartschoolLvsError {
   const SmartschoolLvsAccessDeniedError(super.message, {super.statusCode});
 }
 
+/// Thrown by `LvsService.addNote` when the account may not write a note in
+/// the category for a pupil of the class (#260). **Nothing was sent.**
+///
+/// The LVS itself does not check it (#258: it saved a note in a category
+/// without the write right). So the library does, before it sends anything,
+/// as the web client decides it (`LvsCategoryRights.canWrite`): the
+/// category's write right, with the pupil's class among its classes, and
+/// never in a deleted category.
+///
+/// Its message holds neither ID: they are in [categoryId] and [classId]. A
+/// [SmartschoolLvsAccessDeniedError] (its [statusCode] `null`: no answer
+/// came), so `catch` clauses for a refusal keep catching it.
+class SmartschoolLvsNoWriteRightError extends SmartschoolLvsAccessDeniedError {
+  /// The category the write was for.
+  final int categoryId;
+
+  /// The class of the pupil the write was for.
+  final int classId;
+
+  const SmartschoolLvsNoWriteRightError(
+    super.message, {
+    required this.categoryId,
+    required this.classId,
+  });
+}
+
 /// Thrown by `LvsService.getPupilFile`, `LvsService.getNotes` and
 /// `LvsService.getAbsences` when the LVS knows no pupil with the ID asked for
 /// in the class asked for that the account may see (#160, #161, #190).
@@ -3270,7 +3301,9 @@ class SmartschoolLvsPupilNotFoundError extends SmartschoolLvsError {
 }
 
 /// Thrown by `LvsService.getNotes` when the LVS knows no category of notes
-/// with the ID asked for (#161).
+/// with the ID asked for (#161); and by `LvsService.addNote` when the LVS's
+/// categories (`LvsService.getCategoryRights`) list none of that ID (#260):
+/// nothing was written then.
 ///
 /// The LVS does not refuse such a read either: it answers with HTTP `200`,
 /// no notes, and a category without its ID and name (seen live for a

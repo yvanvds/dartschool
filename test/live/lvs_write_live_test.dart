@@ -4,10 +4,14 @@
 // it as the one pupil the run may write notes for. What the writes check
 // before they send is read here too (#259): the write rights of the
 // categories for the test pupil's class and a template (the school's
-// configuration, no pupil; counts and types only). This file writes no note:
-// the writes of #260 to #263 add their checks here, each with a tearDown
-// that deletes every note the run wrote, also when a test failed
-// (doc/lvs-privacy.md, "Writes").
+// configuration, no pupil; counts and types only). #260 writes one note
+// for the test pupil, in a category the account may write for its class
+// whose template has fields of several types (picked at run time, never
+// named in the code), reads it back and compares it with what it sent, and
+// deletes it in a tearDown that also runs when the test failed; then it
+// checks that no note of the live suite is left on the test pupil
+// (doc/lvs-privacy.md, "Writes"). The writes of #261 to #263 add their
+// checks here the same way.
 //
 // **Opt-in twice**: local and on demand only, as messages_live_test.dart
 // (see there and dart_test.yaml), and only with the test pupil named in the
@@ -29,10 +33,13 @@
 library;
 
 import 'package:flutter_smartschool/flutter_smartschool.dart';
+import 'package:flutter_smartschool/src/services/lvs_wire.dart';
 import 'package:test/test.dart';
+import 'package:xml/xml.dart';
 
 import 'support/live_client.dart';
 import 'support/live_run.dart';
+import 'support/live_wire_guard.dart' show liveLvsNotePrefix;
 import 'support/lvs_write_pupil.dart';
 
 void main() {
@@ -128,9 +135,275 @@ void main() {
         );
         expect(run.guard.violations, isEmpty);
       });
+
+      // #260: one note for the test pupil, with a value for every type of
+      // its category's template, read back and compared with what was sent
+      // (bools and counts only: nothing of the answers is printed), and
+      // deleted in a tearDown that runs also when the test fails.
+      test('a new note with a value for every type of its template reads '
+          'back as it was sent, and is deleted afterwards (#260)', () async {
+        final found = await lvs.searchPupils(pupil!.search);
+        expect(found.length, 1);
+        final pupilId = found.single.pupilId;
+        final classId = pupil.classId;
+        expect(run.guard.lvsWriteTarget?.pupilId == pupilId, isTrue);
+
+        final (categoryId, template) = await _richestTemplate(lvs, classId);
+        final values = _valuesFor(template);
+        expect(_typesOf(values, template).length, greaterThan(1));
+        // Before the write: whatever happens next, the run's notes go.
+        addTearDown(
+          () => _deleteRunNotes(
+            run,
+            lvs,
+            pupilId: pupilId,
+            classId: classId,
+            categoryId: categoryId,
+          ),
+        );
+
+        final title = '$liveLvsNotePrefix ${run.tag} add';
+        final day = _noteDay();
+        final ref = await lvs.addNote(
+          pupilId: pupilId,
+          classId: classId,
+          categoryId: categoryId,
+          title: title,
+          values: {
+            for (final MapEntry(:key, :value) in values.entries)
+              key: value.value,
+          },
+          day: day,
+          isConfidential: true,
+        );
+
+        expect(ref.pupilId == pupilId, isTrue);
+        expect(ref.classId == classId, isTrue);
+        expect(ref.categoryId == categoryId, isTrue);
+        expect(run.guard.lvsNoteSaves, 1);
+        expect(run.guard.lvsNotesWritten.contains(ref.noteId), isTrue);
+
+        final notes = await lvs.getNotes(
+          pupilId: pupilId,
+          classId: classId,
+          categoryId: categoryId,
+        );
+        final written = notes.where((n) => n.id == ref.noteId).toList();
+        expect(written.length, 1);
+        final note = written.single;
+        expect(note.categoryId == categoryId, isTrue);
+        expect(note.title == title, isTrue);
+        expect(note.isConfidential, isTrue);
+        // The LVS keeps the day sent, at the time it saved the note.
+        expect(lvsDayOf(note.date) == _isoDay(day), isTrue);
+        for (final (i, field) in template.fields.indexed) {
+          final read = note.fields.where((f) => f.paramId == field.paramId);
+          final sent = values[field.paramId];
+          if (sent != null) {
+            expect(read.length, 1, reason: 'template.fields[$i]');
+            expect(
+              sent.matches(read.single),
+              isTrue,
+              reason: 'template.fields[$i] (type ${field.type.name})',
+            );
+          } else if (field.type == LvsNoteFieldType.attachment) {
+            // Left out: no attachments (#263).
+            expect(
+              read.every((f) => f.attachments.isEmpty),
+              isTrue,
+              reason: 'template.fields[$i]',
+            );
+          }
+        }
+        expect(run.guard.violations, isEmpty);
+      });
     },
   );
 }
 
 /// A category ID no school has.
 const _madeUpId = 999999999;
+
+/// The most templates the live check of #260 reads to pick its category.
+const _maxTemplates = 40;
+
+/// The types of field a note of #260 takes a value for.
+const _valueTypes = {
+  LvsNoteFieldType.text,
+  LvsNoteFieldType.richText,
+  LvsNoteFieldType.radio,
+  LvsNoteFieldType.checkbox,
+  LvsNoteFieldType.select,
+  LvsNoteFieldType.date,
+};
+
+/// The text of a text field: an obvious fake (doc/lvs-privacy.md, "Writes").
+const _text = 'Testnotitie.';
+
+/// The HTML of a rich text field, with quotes, a backslash and the end of a
+/// CDATA section, which came back unchanged (seen live, #260).
+const _html = '<p>Testnotitie. "test" \'test\' \\ ]]></p>';
+
+/// The day of a date field: made up.
+final _dateDay = DateTime(2030, 10, 1);
+
+/// A value the live check sends, and whether a field read back holds it.
+typedef _Sent = ({LvsFieldValue value, bool Function(LvsNoteField) matches});
+
+/// The category the account may write in for a pupil of [classId] whose
+/// template takes values of the most types of [_valueTypes], with no
+/// mandatory field the library cannot fill (an attachment, a type it does
+/// not know, a choice without options): the first of them, among the first
+/// [_maxTemplates] such categories that are neither a folder nor hidden.
+/// Its ID and template; the test fails when there is none.
+Future<(int, LvsNoteTemplate)> _richestTemplate(
+  LvsService lvs,
+  int classId,
+) async {
+  final rights = await lvs.getCategoryRights();
+  final candidates = rights
+      .writableIn(classId)
+      .where((c) => !c.isTitle && !c.isHidden)
+      .take(_maxTemplates);
+  (int, LvsNoteTemplate)? best;
+  var most = 0;
+  for (final category in candidates) {
+    final template = await lvs.getNoteTemplate(categoryId: category.id);
+    if (!_fillable(template)) continue;
+    final types = _typesOf(_valuesFor(template), template).length;
+    if (types > most) {
+      best = (category.id, template);
+      most = types;
+    }
+    if (most == _valueTypes.length) break;
+  }
+  if (best == null) {
+    fail(
+      'No category the account may write in for the test pupil\'s class '
+      'has a template the live check can fill.',
+    );
+  }
+  return best;
+}
+
+/// Whether the library can fill every mandatory field of [template].
+bool _fillable(LvsNoteTemplate template) => template.fields.every(
+  (field) =>
+      !field.isMandatory ||
+      field.type == LvsNoteFieldType.heading ||
+      (_valueTypes.contains(field.type) &&
+          (!field.type.hasOptions || field.options.isNotEmpty)),
+);
+
+/// The types of the fields of [template] that [values] holds a value for.
+Set<LvsNoteFieldType> _typesOf(
+  Map<int, _Sent> values,
+  LvsNoteTemplate template,
+) => {
+  for (final field in template.fields)
+    if (values.containsKey(field.paramId)) field.type,
+};
+
+/// A value for every field of [template] that takes one: a text, a rich
+/// text, the first option of a radio or a select, the first two of check
+/// boxes, a made-up day; none for a heading, an attachment (#263) or a type
+/// the library does not know.
+Map<int, _Sent> _valuesFor(LvsNoteTemplate template) {
+  final values = <int, _Sent>{};
+  for (final field in template.fields) {
+    final options = [for (final option in field.options) option.id];
+    final _Sent? sent = switch (field.type) {
+      LvsNoteFieldType.text => (
+        value: LvsFieldValue.text(_text),
+        matches: (f) => f.value == _text,
+      ),
+      LvsNoteFieldType.richText => (
+        value: LvsFieldValue.richText(_html),
+        matches: (f) => f.html == _html,
+      ),
+      LvsNoteFieldType.radio ||
+      LvsNoteFieldType.select when options.isNotEmpty => (
+        value: LvsFieldValue.option(options.first),
+        matches: (f) =>
+            f.optionIds.length == 1 && f.optionIds.single == options.first,
+      ),
+      LvsNoteFieldType.checkbox when options.isNotEmpty => (
+        value: LvsFieldValue.options(options.take(2)),
+        matches: (f) => _sameIds(f.optionIds, options.take(2)),
+      ),
+      LvsNoteFieldType.date => (
+        value: LvsFieldValue.date(_dateDay),
+        matches: (f) =>
+            f.date != null && lvsDayOf(f.date!) == _isoDay(_dateDay),
+      ),
+      _ => null,
+    };
+    if (sent != null) values[field.paramId] = sent;
+  }
+  return values;
+}
+
+/// Whether [a] and [b] hold the same IDs, in any order.
+bool _sameIds(Iterable<int> a, Iterable<int> b) =>
+    (a.toList()..sort()).join(',') == (b.toList()..sort()).join(',');
+
+/// The day of the note: yesterday, when it is of the current school year
+/// (a day other than today, which the LVS keeps for a new note); today
+/// otherwise.
+DateTime _noteDay() {
+  final now = DateTime.now();
+  final yesterday = DateTime(now.year, now.month, now.day - 1);
+  final inYear = LvsSchoolYear.current().includesDay(
+    DateTime(yesterday.year, yesterday.month, yesterday.day, 12),
+  );
+  return inYear ? yesterday : DateTime(now.year, now.month, now.day);
+}
+
+/// The calendar day of [day] as `YYYY-MM-DD`.
+String _isoDay(DateTime day) =>
+    '${day.year.toString().padLeft(4, '0')}-'
+    '${day.month.toString().padLeft(2, '0')}-'
+    '${day.day.toString().padLeft(2, '0')}';
+
+/// Deletes every note the run wrote for pupil [pupilId] (in category
+/// [categoryId], the only one the run writes in), as the guard knows them
+/// from the LVS's answers, and checks that they are gone: no note of the
+/// run in the category, and no note of any run of the live suite in the
+/// test pupil's file. Counts only.
+///
+/// Until #262 adds LvsService's delete, it sends the delete of the
+/// allowlist of writes itself (lvs_items/delItem, itemType 1).
+Future<void> _deleteRunNotes(
+  LiveRun run,
+  LvsService lvs, {
+  required int pupilId,
+  required int classId,
+  required int categoryId,
+}) async {
+  final wire = LvsWire(run.client);
+  for (final id in run.guard.lvsNotesWritten.toList()) {
+    final response = await wire.dispatchWrite(LvsWire.deleteNote, {
+      'itemID': '$id',
+      'itemType': '1',
+      'catID': '$categoryId',
+    });
+    final handler = LvsWire.dispatcherContent(
+      response,
+      LvsWire.deleteNote,
+      answer: 'updateDelItems',
+    );
+    expect(handler.getElement('check')?.innerText.trim() == '1', isTrue);
+  }
+  expect(run.guard.lvsNotesWritten.length, 0);
+
+  final notes = await lvs.getNotes(
+    pupilId: pupilId,
+    classId: classId,
+    categoryId: categoryId,
+  );
+  final runTitle = '$liveLvsNotePrefix ${run.tag}';
+  expect(notes.where((n) => n.title.startsWith(runTitle)).length, 0);
+  final all = await lvs.getAllNotes(pupilId: pupilId, classId: classId);
+  expect(all.where((n) => n.title.startsWith(liveLvsNotePrefix)).length, 0);
+  expect(run.guard.violations, isEmpty);
+}

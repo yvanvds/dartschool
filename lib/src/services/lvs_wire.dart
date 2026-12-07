@@ -737,9 +737,10 @@ final class LvsWire {
     ),
   );
 
-  /// The delete of a pupil's note (#262): the dispatcher's
-  /// `lvs_items/delItem` with `itemID`, `itemType` `1` (a pupil's note; `2`
-  /// is a class note) and `catID`. Final: the LVS has no trash for notes.
+  /// The delete of a pupil's note (#262, `LvsService.deleteNote`): the
+  /// dispatcher's `lvs_items/delItem` with `itemID`, `itemType` `1` (a
+  /// pupil's note; `2` is a class note) and `catID`, answered with
+  /// `updateDelItems`. Final: the LVS has no trash for notes.
   static const deleteNote = LvsWrite(
     what: 'the delete of a note',
     command: LvsCommand(

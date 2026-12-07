@@ -39,7 +39,8 @@ export '../models/lvs_write_models.dart' show LvsFieldValue, LvsNoteRef;
 /// there (#184). [getNoteTemplate] reads the fields of a note category, and
 /// [getCategoryRights] where the account may write (#259): the school's
 /// configuration, no pupil. [addNote] writes a new note in a pupil's file
-/// (#260), after it checked both, and [editNote] changes one (#261).
+/// (#260), after it checked both, [editNote] changes one (#261), and
+/// [deleteNote] deletes one, for good (#262).
 ///
 /// ```dart
 /// final lvs = LvsService(client);
@@ -71,10 +72,11 @@ export '../models/lvs_write_models.dart' show LvsFieldValue, LvsNoteRef;
 /// pupil it shows, the "viewed" flags, the edit locks). The service sends
 /// only its reads, each on an explicit list (method, path, query and form
 /// fields), and the writes of a note on a list of their own ([addNote],
-/// [editNote], #258), and refuses any other request before it is sent
-/// ([SmartschoolLvsRequestNotAllowedError]). It never sends what the web
-/// client sends "on the side" either: reading a pupil's file here does not
-/// make it the last pupil the account viewed, and marks nothing as seen.
+/// [editNote], [deleteNote], #258), and refuses any other request before
+/// it is sent ([SmartschoolLvsRequestNotAllowedError]). It never sends what
+/// the web client sends "on the side" either: reading a pupil's file here
+/// does not make it the last pupil the account viewed, and marks nothing as
+/// seen.
 ///
 /// The requests (read from the LVS's own JavaScript, and tried live without
 /// a pupil, 2026-10-21):
@@ -103,6 +105,8 @@ export '../models/lvs_write_models.dart' show LvsFieldValue, LvsNoteRef;
 ///   (`jqDispatcher_item`: `checkItemEditor`, and `forceMeAsEditor` when
 ///   forced), then the dispatcher with `lvs_pupils/editPupilNotes`, answered
 ///   with the notes of the category, `renderPupilNotes` (#261);
+/// - [deleteNote]: the dispatcher with `lvs_items/delItem`, answered with
+///   `updateDelItems` (#262);
 /// - the results (#162): the GETs of the results app that the file's
 ///   "Resultaten" section shows, `/LVS/Results/getConfiguration`,
 ///   `getperiods`, `getcourses`, `getevaluationsofuser`, `getfeedback` and
@@ -147,12 +151,14 @@ export '../models/lvs_write_models.dart' show LvsFieldValue, LvsNoteRef;
 ///   rights and a pupil account was not captured. For the results, a `403`
 ///   is what the results app takes for "no access" (#162): with
 ///   [checkAccess] `true`, the account may use the LVS but not see the
-///   pupil's results.
+///   pupil's results. [deleteNote] gets the text `geen toegang` for a note
+///   the LVS does not know, as for a refusal (#262).
 /// - [SmartschoolLvsNoWriteRightError] (a
 ///   [SmartschoolLvsAccessDeniedError]): [addNote] or [editNote] found that
 ///   the account may not write a note in the category for a pupil of the
-///   class, or [editNote] that the note's rights do not let it edit the
-///   note ([LvsNote.canEdit]). Nothing was sent.
+///   class, [editNote] that the note's rights do not let it edit the
+///   note ([LvsNote.canEdit]), or [deleteNote] that they do not let it
+///   delete the note ([LvsNote.canDelete]). Nothing was sent.
 /// - [SmartschoolLvsNoteLockedError] (a [SmartschoolLvsError]): [editNote]
 ///   found that someone else edits the note (the LVS's edit lock). The edit
 ///   was not sent.
@@ -172,8 +178,8 @@ export '../models/lvs_write_models.dart' show LvsFieldValue, LvsNoteRef;
 ///   invalid JSON, an unknown shape). Never an empty result.
 /// - [SmartschoolSessionExpiredError]: Smartschool did not accept the
 ///   session, also after the client logged in again and retried once; for
-///   the writes of [addNote] and [editNote], at once: a write is never sent
-///   again.
+///   the writes of [addNote], [editNote] and [deleteNote], at once: a write
+///   is never sent again.
 /// - Another [SmartschoolAuthenticationError]: logging in again failed.
 /// - [SmartschoolConnectionError]: Smartschool could not be reached.
 /// - [ArgumentError]: a blank search text, an ID that is not positive, a
@@ -506,7 +512,7 @@ class LvsService {
   }
 
   // ---------------------------------------------------------------------------
-  // Writes of a note (#260, #261)
+  // Writes of a note (#260, #261, #262)
   // ---------------------------------------------------------------------------
   //
   // The LVS checks less than its web client (#258): it saved a note without
@@ -901,6 +907,79 @@ class LvsService {
       classId: classId,
       categoryId: categoryId,
     );
+  }
+
+  /// Deletes note [note] of a pupil's file (#262). **Final**: the LVS has no
+  /// trash for notes, and the web client no restore (its "lost and found"
+  /// is the archive of a school year).
+  ///
+  /// ```dart
+  /// final notes = await lvs.getNotes(
+  ///   pupilId: pupil.pupilId,
+  ///   classId: pupil.classId,
+  ///   categoryId: categoryId,
+  /// );
+  /// final note = notes.first; // as the LVS answered it last
+  /// if (note.canDelete) await lvs.deleteNote(note: note);
+  /// ```
+  ///
+  /// **The note's current ID.** Every edit gives a note a new ID (#261), and
+  /// the LVS answers a delete by an older ID as done (`check` 1) but leaves
+  /// the note, under its current ID (seen live). So give [note] as the LVS
+  /// answered it last ([getNotes], [getAllNotes]); after an [editNote], read
+  /// the category again for the note under the ID that the edit returned
+  /// ([LvsNoteRef.noteId]). The answer confirms the command, not that the
+  /// note is gone: to be sure, read the category after the delete.
+  ///
+  /// **Checks first**, and nothing is sent when one fails:
+  /// - the note's IDs are positive: an [ArgumentError];
+  /// - [note]'s own rights let the account delete it ([LvsNote.canDelete],
+  ///   its `del` right, as the web client shows its delete button): a
+  ///   [SmartschoolLvsNoWriteRightError] (its `classId` `null`) when not.
+  ///
+  /// **One write, once.** Then one request: the dispatcher's
+  /// `lvs_items/delItem` with `itemID` (the note's ID), `itemType` `1` (a
+  /// pupil's note) and `catID` (its category), as the web client sends it
+  /// after its "are you sure". It goes out once: when Smartschool refuses
+  /// the session for it, a [SmartschoolSessionExpiredError], without
+  /// logging in and sending it again; the client's next request logs in
+  /// first. Whether the LVS notifies anyone of a delete was not captured.
+  ///
+  /// **The answer** (`updateDelItems`): `check` `1` for the note's ID. Any
+  /// other is a [SmartschoolLvsError]: the note may have been deleted all
+  /// the same, so read the category before trying again. The LVS answers a
+  /// note it does not know (one deleted already, a made-up ID) with the
+  /// text `geen toegang` ("no access"), as it answers a refusal: a
+  /// [SmartschoolLvsAccessDeniedError] either way (seen live; what it
+  /// answers a teacher without the `del` right was not captured), as is a
+  /// `403` or a redirect to the start page.
+  Future<void> deleteNote({required LvsNote note}) async {
+    _checkId(note.id, 'note.id');
+    _checkId(note.categoryId, 'note.categoryId');
+    if (!note.canDelete) {
+      throw SmartschoolLvsNoWriteRightError(
+        "The note's rights do not let the account delete it (its del right "
+        'is not above 0). Nothing was sent.',
+        categoryId: note.categoryId,
+        classId: null,
+      );
+    }
+
+    const write = LvsWire.deleteNote;
+    final response = await _wire.dispatchWrite(write, {
+      'itemID': '${note.id}',
+      'itemType': '1',
+      'catID': '${note.categoryId}',
+    });
+    final answers = LvsWire.dispatcherContents(
+      response,
+      write,
+      answer: 'updateDelItems',
+    );
+    if (answers.length != 1) {
+      throw LvsWire.unknownShape(write, 'more than one updateDelItems');
+    }
+    LvsWriteAnswers.deletedNote(answers.single, write, noteId: note.id);
   }
 
   /// Checks the edit lock of note [noteId] before an edit (#261), as the

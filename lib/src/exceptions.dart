@@ -3190,10 +3190,10 @@ class SmartschoolSkoreReportCommentSaveUnconfirmedError
 /// `status` other than `ok`): `toString()` does not print it, so an app
 /// decides what to do with it.
 ///
-/// The writes of a note (`LvsService.addNote`, #260, `editNote`, #261) throw
-/// it too, for an answer to the write that the service cannot use, such as
-/// one without the note it wrote: the note may have been saved all the
-/// same.
+/// The writes of a note (`LvsService.addNote`, #260, `editNote`, #261,
+/// `deleteNote`, #262) throw it too, for an answer to the write that the
+/// service cannot use, such as one without the note it wrote: the note may
+/// have been saved (or deleted) all the same.
 ///
 /// The subtypes: [SmartschoolLvsAccessDeniedError] (the LVS refused the read
 /// to the account), with [SmartschoolLvsNoWriteRightError] (the account may
@@ -3231,6 +3231,10 @@ class SmartschoolLvsError extends SmartschoolException {
 /// `200` and the text `geen toegang` ("no access"), also this error. A
 /// pupil's own notes and absences are not refused.
 ///
+/// `LvsService.deleteNote` (#262) gets that same text for a note the LVS
+/// does not know (one deleted already, a made-up ID; seen live), which it
+/// cannot tell from a refusal: this error too.
+///
 /// Any other answer the service cannot read is a plain [SmartschoolLvsError],
 /// never an empty result. `LvsService.checkAccess` tells whether the account
 /// may use the LVS.
@@ -3243,15 +3247,17 @@ class SmartschoolLvsAccessDeniedError extends SmartschoolLvsError {
 
 /// Thrown by `LvsService.addNote` and `LvsService.editNote` when the account
 /// may not write a note in the category for a pupil of the class (#260),
-/// and by `editNote` when the note's own rights do not let it edit the note
-/// (`LvsNote.canEdit`, #261). **Nothing was sent.**
+/// by `editNote` when the note's own rights do not let it edit the note
+/// (`LvsNote.canEdit`, #261), and by `deleteNote` when they do not let it
+/// delete the note (`LvsNote.canDelete`, #262). **Nothing was sent.**
 ///
 /// The LVS itself does not check it (#258: it saved a note in a category
 /// without the write right). So the library does, before it sends anything,
 /// as the web client decides it (`LvsCategoryRights.canWrite`): the
 /// category's write right, with the pupil's class among its classes, and
 /// never in a deleted category; for an edit, also the note's `edit` right,
-/// as the web client shows its edit button.
+/// as the web client shows its edit button; for a delete, the note's `del`
+/// right, as the web client shows its delete button.
 ///
 /// Its message holds neither ID: they are in [categoryId] and [classId]. A
 /// [SmartschoolLvsAccessDeniedError] (its [statusCode] `null`: no answer
@@ -3260,8 +3266,9 @@ class SmartschoolLvsNoWriteRightError extends SmartschoolLvsAccessDeniedError {
   /// The category the write was for.
   final int categoryId;
 
-  /// The class of the pupil the write was for.
-  final int classId;
+  /// The class of the pupil the write was for; `null` for a delete
+  /// (`LvsService.deleteNote`, #262), which names no pupil and no class.
+  final int? classId;
 
   const SmartschoolLvsNoWriteRightError(
     super.message, {

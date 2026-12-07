@@ -12,8 +12,11 @@
 // checks that no note of the live suite is left on the test pupil
 // (doc/lvs-privacy.md, "Writes"). #261 writes a second note, edits its
 // title, its date and one value, checks its new ID and that every other
-// field is kept, and deletes it by its current ID the same way. The writes
-// of #262 and #263 add their checks here the same way.
+// field is kept, and deletes it by its current ID the same way. #262: the
+// tearDowns delete the run's notes with LvsService.deleteNote, each as the
+// category lists it (its current ID, its rights), and read the category
+// again to check that they are gone. The writes of #263 add their checks
+// here the same way.
 //
 // **Opt-in twice**: local and on demand only, as messages_live_test.dart
 // (see there and dart_test.yaml), and only with the test pupil named in the
@@ -37,7 +40,6 @@ library;
 import 'package:flutter_smartschool/flutter_smartschool.dart';
 import 'package:flutter_smartschool/src/services/lvs_wire.dart';
 import 'package:test/test.dart';
-import 'package:xml/xml.dart';
 
 import 'support/live_client.dart';
 import 'support/live_run.dart';
@@ -540,18 +542,23 @@ String _isoDay(DateTime day) =>
 
 /// Deletes every note the run wrote for pupil [pupilId] (in category
 /// [categoryId], the only one the run writes in), as the guard knows them
-/// from the LVS's answers, and checks that they are gone: no note of the
-/// run in the category, and no note of any run of the live suite in the
-/// test pupil's file. Counts only.
+/// from the LVS's answers, with LvsService.deleteNote (#262), and checks
+/// that they are gone: no note of the run in the category, and no note of
+/// any run of the live suite in the test pupil's file. Counts only.
 ///
-/// It reads the category first: the guard takes the notes with a title of
-/// the run that it lists as the run's, under their current ID. A delete by
-/// an older ID of an edited note answers "deleted" but leaves the note
-/// (seen live, #261), so a note whose edit answer the guard could not read
-/// is deleted by its current ID too.
+/// It reads the category first: deleteNote takes a note as the LVS answered
+/// it last, and the guard takes the notes with a title of the run that it
+/// lists as the run's, under their current ID. A delete by an older ID of an
+/// edited note answers "deleted" but leaves the note (seen live, #261), so
+/// a note whose edit answer the guard could not read is deleted by its
+/// current ID too.
 ///
-/// Until #262 adds LvsService's delete, it sends the delete of the
-/// allowlist of writes itself (lvs_items/delItem, itemType 1).
+/// A note of the run that the read does not list, or whose rights do not let
+/// the account delete it (neither should happen: the run wrote it), is
+/// deleted all the same, by the delete of the allowlist of writes
+/// (lvs_items/delItem, itemType 1), and the check fails. A delete that fails
+/// does not keep the others from going out; the check fails, naming the
+/// error's type only.
 Future<void> _deleteRunNotes(
   LiveRun run,
   LvsService lvs, {
@@ -559,25 +566,36 @@ Future<void> _deleteRunNotes(
   required int classId,
   required int categoryId,
 }) async {
-  await lvs.getNotes(
-    pupilId: pupilId,
-    classId: classId,
-    categoryId: categoryId,
-  );
-  final wire = LvsWire(run.client);
-  for (final id in run.guard.lvsNotesWritten.toList()) {
-    final response = await wire.dispatchWrite(LvsWire.deleteNote, {
-      'itemID': '$id',
-      'itemType': '1',
-      'catID': '$categoryId',
-    });
-    final handler = LvsWire.dispatcherContent(
-      response,
-      LvsWire.deleteNote,
-      answer: 'updateDelItems',
-    );
-    expect(handler.getElement('check')?.innerText.trim() == '1', isTrue);
+  final listed = {
+    for (final note in await lvs.getNotes(
+      pupilId: pupilId,
+      classId: classId,
+      categoryId: categoryId,
+    ))
+      note.id: note,
+  };
+  final written = run.guard.lvsNotesWritten.toList();
+  final deletesBefore = run.guard.lvsNoteDeletes;
+  final failures = <String>[];
+  for (final id in written) {
+    final note = listed[id];
+    try {
+      if (note != null && note.canDelete) {
+        await lvs.deleteNote(note: note);
+      } else {
+        failures.add(
+          note == null
+              ? 'a note of the run that the category does not list'
+              : 'a note of the run without the del right',
+        );
+        await _deleteByWire(run, id, categoryId);
+      }
+    } on Object catch (e) {
+      failures.add('${e.runtimeType}');
+    }
   }
+  expect(failures, isEmpty);
+  expect(run.guard.lvsNoteDeletes - deletesBefore, written.length);
   expect(run.guard.lvsNotesWritten.length, 0);
 
   final notes = await lvs.getNotes(
@@ -587,7 +605,24 @@ Future<void> _deleteRunNotes(
   );
   final runTitle = '$liveLvsNotePrefix ${run.tag}';
   expect(notes.where((n) => n.title.startsWith(runTitle)).length, 0);
+  expect(notes.where((n) => written.contains(n.id)).length, 0);
   final all = await lvs.getAllNotes(pupilId: pupilId, classId: classId);
   expect(all.where((n) => n.title.startsWith(liveLvsNotePrefix)).length, 0);
   expect(run.guard.violations, isEmpty);
+}
+
+/// Deletes note [id] of the run in category [categoryId] by the delete of
+/// the allowlist of writes itself (lvs_items/delItem, itemType 1): the way
+/// out of [_deleteRunNotes] for a note deleteNote cannot take.
+Future<void> _deleteByWire(LiveRun run, int id, int categoryId) async {
+  final response = await LvsWire(run.client).dispatchWrite(LvsWire.deleteNote, {
+    'itemID': '$id',
+    'itemType': '1',
+    'catID': '$categoryId',
+  });
+  LvsWire.dispatcherContent(
+    response,
+    LvsWire.deleteNote,
+    answer: 'updateDelItems',
+  );
 }

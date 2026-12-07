@@ -142,7 +142,8 @@ final class LvsFieldValue {
 /// with the pupil, the class and the category it is in.
 ///
 /// The ID is the note's current one: an edit gives a note a new ID (#261),
-/// and an older ID can still reach it. Keep the latest.
+/// and an older ID can still reach it. Keep the latest: a delete by an
+/// older ID leaves the note (#262).
 class LvsNoteRef {
   /// The note's ID (`itemID`), as the LVS answered the write.
   final int noteId;

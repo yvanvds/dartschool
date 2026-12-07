@@ -626,6 +626,7 @@ class LvsNote {
 
   /// Whether the LVS lets the account delete the note (its `del` right above
   /// `0`), as the web client shows its delete button (#261).
+  /// `LvsService.deleteNote` refuses a delete without it (#262).
   bool get canDelete => (rights['del'] ?? 0) > 0;
 
   /// Shows the count of fields only: the values are a pupil's.

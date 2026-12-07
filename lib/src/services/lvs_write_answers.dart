@@ -1,6 +1,6 @@
-// The answers of the LVS's XML dispatcher to the writes of a note (#260),
-// and of its JSON dispatcher to the check of a note's edit lock (#261).
-// Internal: not exported by the library.
+// The answers of the LVS's XML dispatcher to the writes of a note (#260,
+// #261, #262), and of its JSON dispatcher to the check of a note's edit
+// lock (#261). Internal: not exported by the library.
 //
 // A save of a new note (`lvs_pupils/savePupilNotes`, with `bulkEdit` `1`)
 // with `refreshPupilNotes` `0` is answered with the action `showStartPage`
@@ -33,6 +33,18 @@
 // (`bulkPupils` `[]`), so it reads the note of that pupil, in the category
 // written. The envelope is read by name, as LiveWireGuard reads it; the note
 // by position, as LvsNoteAnswers reads a note.
+//
+// A delete (`lvs_items/delItem`, #262) is answered with the action
+// `updateDelItems` of the subsystem `lvs` (seen live, 2026-12-04), read by
+// name:
+//
+//   <handler><check>1</check><itemID>{note id}</itemID>
+//     <itemType>1</itemType></handler>
+//
+// `check` 1 comes for an older ID of an edited note too, which the LVS does
+// not delete (the note stays, under its current ID): it confirms the
+// command, not that the note is gone. A note the LVS does not know is
+// answered with the text `geen toegang` instead (LvsWire: a refusal).
 import 'package:xml/xml.dart';
 
 import '../exceptions.dart';
@@ -151,6 +163,48 @@ abstract final class LvsWriteAnswers {
       );
     }
     return found.single.id;
+  }
+
+  /// Checks [content], the `updateDelItems` answer to [write], the delete
+  /// of note [noteId] (#262): its `check` is `1`, for that `itemID`, of
+  /// `itemType` `1` (a pupil's note).
+  ///
+  /// `check` 1 confirms the command, not that the note is gone: the LVS
+  /// answers it for an older ID of an edited note too, and leaves the note
+  /// (seen live, #262).
+  ///
+  /// Throws a [SmartschoolLvsError] (status `200`) for a `check` that is not
+  /// `1`, an answer about another note or another type of item (its message
+  /// says that the service cannot tell whether the note was deleted), or one
+  /// in a shape it does not recognise. Its message names no value.
+  static void deletedNote(
+    XmlElement content,
+    LvsWrite write, {
+    required int noteId,
+  }) {
+    if (content.name.local != 'handler') {
+      throw LvsWire.unknownShape(write, 'no handler');
+    }
+    final check = content.getElement('check')?.innerText.trim();
+    final itemId = LvsWire.tryId(content.getElement('itemID')?.innerText);
+    final itemType = content.getElement('itemType')?.innerText.trim();
+    if (check == null || itemId == null || itemType == null) {
+      throw LvsWire.unknownShape(write, 'no check, itemID or itemType');
+    }
+    final why = check != '1'
+        ? 'its check is not 1'
+        : itemId != noteId
+        ? 'it names another itemID than the one sent'
+        : itemType != '1'
+        ? "its itemType is not 1, a pupil's note"
+        : null;
+    if (why == null) return;
+    throw SmartschoolLvsError(
+      'The LVS answered ${write.what} without confirming it ($why): the '
+      'service cannot tell whether the note was deleted. Read the category '
+      'to check.',
+      statusCode: 200,
+    );
   }
 
   /// Whether [json], the answer to [write], the check of a note's edit lock

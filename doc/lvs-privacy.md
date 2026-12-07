@@ -96,8 +96,9 @@ account, 2026-12-04). So on top of the rules above:
   run: the save of a new note for that pupil (`itemID` `0`, no other pupils,
   no assignees, `refreshPupilNotes` `0`), at most a few per run, and the edit
   and delete of a note the run wrote, by the ID the LVS answered last (every
-  edit gives a note a new ID, #261). `test/live/live_wire_guard_test.dart`
-  checks it.
+  edit gives a note a new ID, #261), and the check and take-over of the edit
+  lock of such a note (`checkItemEditor`, `forceMeAsEditor`).
+  `test/live/live_wire_guard_test.dart` checks it.
 - **Every note a run writes is deleted at the end of the run**, in a
   `tearDown` that also runs when a test failed, and the test reads the
   category again to check that it is gone. The test pupil's other notes
@@ -110,8 +111,9 @@ account, 2026-12-04). So on top of the rules above:
   its shape, like the answer to a read (rule 2); the test pupil's name and
   IDs are values like any other. The fixtures of the answers to writes are
   written by hand (rule 3), each kind in `lvsFixtureKinds`: `notewrites`
-  for `showStartPage` (the short answer to a save or an edit) and
-  `updateDelItems` (a delete).
+  for `showStartPage` (the short answer to a save) and `updateDelItems` (a
+  delete); the LVS answers an edit with the notes of the category
+  (`renderPupilNotes`, #261), a fixture of the `notes` kind.
 - The library's writes are on an allowlist of their own (`LvsWire.writes`,
   next to its reads), sent by methods of their own: a read never goes out as
   a write. It refuses other pupils of the same note (`bulkPupils`) and

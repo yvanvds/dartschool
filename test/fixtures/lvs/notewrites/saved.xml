@@ -2,8 +2,10 @@
 <!--
   Hand-written for #258 (doc/lvs-privacy.md), in the shape the research of
   #260 wrote down: the short answer of the XML dispatcher to a save of a new
-  note (lvs_pupils/savePupilNotes) or an edit (lvs_pupils/editPupilNotes)
-  with refreshPupilNotes 0, the action showStartPage. One pupilnote per
+  note (lvs_pupils/savePupilNotes, bulkEdit 1) with refreshPupilNotes 0,
+  the action showStartPage. (An edit, lvs_pupils/editPupilNotes with
+  bulkEdit 0, is answered with renderPupilNotes instead, #261: see
+  notes/category_edit.xml.) One pupilnote per
   pupil written, with the note in its notes: its children by position, as in
   a renderPupilNotes answer (#161), its fields node empty, isNew 1. The
   guard tests of the live suite give it the ID and the title of the run's

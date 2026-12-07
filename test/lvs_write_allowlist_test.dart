@@ -37,9 +37,10 @@ class _Credentials extends Credentials {
   String? get mfa => 'JBSWY3DPEHPK3PXP';
 }
 
-/// A Smartschool whose LVS dispatcher answers every request with [status]
-/// (`200` with an empty `showStartPage`, or `401`, a refused session). It
-/// fails the test on any other request: a login above all.
+/// A Smartschool whose LVS dispatchers answer every request with [status]
+/// (`200` with an empty `showStartPage`, or with no other editor for the
+/// edit lock of #261; or `401`, a refused session). It fails the test on any
+/// other request: a login above all.
 class _Lvs implements HttpClientAdapter {
   _Lvs({this.status = 200});
 
@@ -68,17 +69,20 @@ class _Lvs implements HttpClientAdapter {
       for (final MapEntry(:key, :value) in options.headers.entries)
         key.toLowerCase(): '$value',
     });
+    final file = uri.queryParameters['file'];
     if (options.method != 'POST' ||
         uri.path != '/' ||
         uri.queryParameters['module'] != 'LVS' ||
-        uri.queryParameters['file'] != 'dispatcher') {
+        (file != 'dispatcher' && file != 'jqDispatcher_item')) {
       fail('Not a request of the LVS dispatcher: ${options.method} $uri');
     }
     return ResponseBody.fromString(
-      status == 200
+      status != 200
+          ? ''
+          : file == 'dispatcher'
           ? '<server><response><status>ok</status><actions/></response>'
                 '</server>'
-          : '',
+          : '{"editorExists":0}',
       status,
       headers: {
         Headers.contentTypeHeader: ['application/xml; charset=UTF-8'],
@@ -193,6 +197,9 @@ void main() {
         LvsWire.saveNote,
         LvsWire.editNote,
         LvsWire.deleteNote,
+        // The edit lock of a note (#261).
+        LvsWire.noteEditorCheck,
+        LvsWire.noteEditorForce,
       ]);
     });
 
@@ -220,7 +227,14 @@ void main() {
 
     test('the params a write must carry are params it may carry', () {
       for (final write in LvsWire.writes) {
-        final command = write.command!;
+        expect(
+          write.formFields,
+          containsAll(write.checkedForm.keys),
+          reason: write.what,
+        );
+        // The edit lock (#261) is no command of the XML dispatcher.
+        final command = write.command;
+        if (command == null) continue;
         expect(
           command.params,
           containsAll([
@@ -449,6 +463,104 @@ void main() {
       );
 
       expect(server.requests, ['POST /?module=LVS&file=dispatcher']);
+    });
+  });
+
+  group('the edit lock of a note on the allowlist of writes (#261)', () {
+    const check =
+        '/?module=LVS&file=jqDispatcher_item&function=checkItemEditor';
+
+    test('the check and the take-over of the lock of one note, by its ID, '
+        'and on no list of reads', () {
+      for (final write in [LvsWire.noteEditorCheck, LvsWire.noteEditorForce]) {
+        final form = {'itemID': '900321'};
+        expect(
+          LvsWire.writeOf('POST', '/', query: write.fixedQuery, form: form),
+          same(write),
+          reason: write.what,
+        );
+        expect(
+          LvsWire.readOf('POST', '/', query: write.fixedQuery, form: form),
+          isNull,
+          reason: write.what,
+        );
+      }
+      expect(LvsWire.noteEditorCheck.fixedQuery, {
+        'module': 'LVS',
+        'file': 'jqDispatcher_item',
+        'function': 'checkItemEditor',
+      });
+      expect(LvsWire.noteEditorForce.fixedQuery['function'], 'forceMeAsEditor');
+    });
+
+    test('another function of the lock (deleteEditor), no ID, an ID that is '
+        'not one, a field more, or a GET: refused before it is sent', () async {
+      final (server, wire) = await _wire();
+      final query = LvsWire.noteEditorCheck.fixedQuery;
+
+      final refused = <(String, Map<String, String>, Map<String, String>)>[
+        (
+          'deleteEditor',
+          {...query, 'function': 'deleteEditor'},
+          {'itemID': '900321'},
+        ),
+        (
+          'another file',
+          {...query, 'file': 'jqDispatcher_settings'},
+          {'itemID': '900321'},
+        ),
+        (
+          'no function',
+          {'module': 'LVS', 'file': 'jqDispatcher_item'},
+          {'itemID': '900321'},
+        ),
+        ('no ID', query, const {}),
+        ('an ID of 0', query, {'itemID': '0'}),
+        ('not an ID', query, {'itemID': '9003 21'}),
+        ('a field more', query, {'itemID': '900321', 'force': '1'}),
+      ];
+      for (final (why, query, form) in refused) {
+        await expectLater(
+          wire.sendWrite('/', query: query, form: form),
+          throwsA(_notAllowed),
+          reason: why,
+        );
+      }
+      await expectLater(
+        wire.send('POST', '/', query: query, form: {'itemID': '900321'}),
+        throwsA(
+          _notAllowed.having(
+            (e) => e.message,
+            'message',
+            contains('not one of its reads'),
+          ),
+        ),
+      );
+      expect(LvsWire.writeOf('GET', '/', query: query, form: const {}), isNull);
+
+      expect(server.requests, isEmpty);
+    });
+
+    test('the check goes out once, as a form of the ID alone, and not again '
+        'when Smartschool refuses the session', () async {
+      final (server, wire) = await _wire();
+      final query = LvsWire.noteEditorCheck.fixedQuery;
+
+      final response = await wire.sendWrite(
+        '/',
+        query: query,
+        form: {'itemID': '900321'},
+      );
+      expect(response.statusCode, 200);
+      expect(server.requests, ['POST $check']);
+      expect(server.forms.single, {'itemID': '900321'});
+
+      final (refused, refusedWire) = await _wire(status: 401);
+      await expectLater(
+        refusedWire.sendWrite('/', query: query, form: {'itemID': '900321'}),
+        throwsA(isA<SmartschoolSessionExpiredError>()),
+      );
+      expect(refused.requests, ['POST $check']);
     });
   });
 }

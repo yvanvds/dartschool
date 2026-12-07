@@ -617,7 +617,7 @@ The rest of its reference is in [`doc/goals.md`](doc/goals.md#goalservice): [Met
 
 ## `LvsService`
 
-Reads Smartschool's pupil tracking system (LVS, "leerlingvolgsysteem", `/?module=LVS`) **as the logged-in teacher** (#160): finds a pupil by name, reads the overview of the pupil's file, the pupil's notes per category (#161), results (#162), support plan (#163) and absences (#164), and writes a new note (`addNote`, #260). The LVS holds the most sensitive data of Smartschool: what this service returns is about pupils, see [`doc/lvs-privacy.md`](doc/lvs-privacy.md).
+Reads Smartschool's pupil tracking system (LVS, "leerlingvolgsysteem", `/?module=LVS`) **as the logged-in teacher** (#160): finds a pupil by name, reads the overview of the pupil's file, the pupil's notes per category (#161), results (#162), support plan (#163) and absences (#164), and writes a new note (`addNote`, #260) or changes one (`editNote`, #261). The LVS holds the most sensitive data of Smartschool: what this service returns is about pupils, see [`doc/lvs-privacy.md`](doc/lvs-privacy.md).
 
 ```dart
 final lvs = LvsService(client);

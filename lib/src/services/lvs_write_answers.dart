@@ -1,10 +1,16 @@
-// The answers of the LVS's XML dispatcher to the writes of a note (#260).
+// The answers of the LVS's XML dispatcher to the writes of a note (#260),
+// and of its JSON dispatcher to the check of a note's edit lock (#261).
 // Internal: not exported by the library.
 //
-// A save of a new note (`lvs_pupils/savePupilNotes`) with
-// `refreshPupilNotes` `0` is answered with the action `showStartPage` of the
-// subsystem `lvs_views` (seen live on a test pupil, 2026-12-04), an edit
-// (`lvs_pupils/editPupilNotes`, #261) the same way. The shape, with
+// A save of a new note (`lvs_pupils/savePupilNotes`, with `bulkEdit` `1`)
+// with `refreshPupilNotes` `0` is answered with the action `showStartPage`
+// of the subsystem `lvs_views` (seen live on a test pupil, 2026-12-04). An
+// edit (`lvs_pupils/editPupilNotes`, #261, with `bulkEdit` `0` and
+// `gotoAfterItemSave` `catitems`) is not: it is answered with the notes of
+// the note's category, the action `renderPupilNotes` of `lvs_pupil`, in
+// the shape of the answer to `lvs_cats/getUserCatItems` (#161; seen live,
+// 2026-12-07), which LvsNoteAnswers reads; [LvsWriteAnswers.editedNoteId]
+// finds the edited note among them. The shape of `showStartPage`, with
 // placeholders only (doc/lvs-privacy.md):
 //
 //   <content>
@@ -30,13 +36,14 @@
 import 'package:xml/xml.dart';
 
 import '../exceptions.dart';
+import '../models/lvs_models.dart';
 import 'lvs_wire.dart';
 
 /// Reads the answers of the LVS to the writes of a note ([LvsWire.writes]).
 abstract final class LvsWriteAnswers {
   /// The ID of the note that `showStartPage` [content], the answer to
-  /// [write] (a save, or an edit), lists for pupil [pupilId] in category
-  /// [categoryId]: the note's ID after the write.
+  /// [write] (a save of a new note, #260), lists for pupil [pupilId] in
+  /// category [categoryId]: the note's ID after the write.
   ///
   /// Throws a [SmartschoolLvsError] (status `200`) for an answer whose
   /// `check` is not `1`, without a note of that pupil in that category, with
@@ -93,6 +100,78 @@ abstract final class LvsWriteAnswers {
       );
     }
     return ids.single;
+  }
+
+  /// The ID of the note that an edit ([write], #261) changed, among
+  /// [notes], the notes of its category that the LVS answered the edit with
+  /// (`renderPupilNotes`): the one titled [title], the title sent (compared
+  /// as plain text: the LVS may escape it); of several, the one dated
+  /// [date], the Unix time sent as `createDate`; of several still, the one
+  /// that is not [previousId], the ID the edit was sent with. The LVS gives
+  /// an edited note a new ID, and no longer lists the old one (seen live).
+  ///
+  /// Throws a [SmartschoolLvsError] (status `200`) when no note or more than
+  /// one is left: its message names no value, and says that the edit may
+  /// have been made all the same (a note dated outside the period the LVS
+  /// lists is not in the answer).
+  static int editedNoteId(
+    Iterable<LvsNote> notes,
+    LvsWrite write, {
+    required int previousId,
+    required String title,
+    required int date,
+  }) {
+    final wanted = LvsWire.plainText(title);
+    var found = [
+      for (final note in notes)
+        if (LvsWire.plainText(note.title) == wanted) note,
+    ];
+    if (found.length > 1) {
+      found = [
+        for (final note in found)
+          if (note.date.millisecondsSinceEpoch ~/ 1000 == date) note,
+      ];
+    }
+    if (found.length > 1) {
+      found = [
+        for (final note in found)
+          if (note.id != previousId) note,
+      ];
+    }
+    if (found.isEmpty) {
+      throw _unconfirmed(write, 'no note of the category with the title sent');
+    }
+    if (found.length > 1) {
+      throw SmartschoolLvsError(
+        'The LVS answered ${write.what} with more than one note of the pupil '
+        'in the category with the title and the date sent: the service '
+        'cannot tell which one it wrote. The note may have been written: '
+        'read the category to check.',
+        statusCode: 200,
+      );
+    }
+    return found.single.id;
+  }
+
+  /// Whether [json], the answer to [write], the check of a note's edit lock
+  /// (`checkItemEditor`, #261), says that someone else edits the note: JSON
+  /// `{"editorExists": 0}`, or `1` with `editorFoundMsg1` and
+  /// `editorFoundMsg2`, the texts of the web client's dialog (seen live,
+  /// 2026-12-04), which this reads no further: they name the other user.
+  ///
+  /// Throws a [SmartschoolLvsError] (status `200`) for an answer without an
+  /// `editorExists` it can read, naming no value.
+  static bool editorExists(Object? json, LvsWrite write) {
+    final value = json is Map ? json['editorExists'] : null;
+    final exists = switch (value) {
+      bool() => value,
+      _ => switch (LvsWire.tryId(value)) {
+        null => null,
+        final number => number > 0,
+      },
+    };
+    if (exists == null) throw LvsWire.unknownShape(write, 'editorExists');
+    return exists;
   }
 
   /// The [SmartschoolLvsError] for an answer to [write] that does not

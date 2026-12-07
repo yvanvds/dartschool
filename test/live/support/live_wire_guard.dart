@@ -94,8 +94,11 @@
 //   maxLvsNoteSaves of them; the edit of a note the run wrote
 //   (`lvs_pupils/editPupilNotes`), as a save but with the note's ID, its
 //   category and `bulkEdit` `0`; and the delete of one (`lvs_items/delItem`,
-//   `itemType` `1`, its category). The notes the run wrote are those the
-//   LVS answered its saves and edits with (an edit gives a note a new ID,
+//   `itemType` `1`, its category); and, to the LVS's `jqDispatcher_item`,
+//   the check and the take-over of the edit lock of a note the run wrote
+//   (`checkItemEditor`, `forceMeAsEditor`, with its `itemID` alone, #261),
+//   but not its release (`deleteEditor`). The notes the run wrote are those
+//   the LVS answered its saves and edits with (an edit gives a note a new ID,
 //   #261: the old one goes), and, once a save went out, those that a read
 //   of the test pupil's notes of a category (`getUserCatItems`) lists with a
 //   title after the run: a note whose edit the guard could not read, so
@@ -465,6 +468,10 @@ class LiveWireGuard extends Interceptor {
 
   /// How many deletes of an LVS note it let out (#258).
   int lvsNoteDeletes = 0;
+
+  /// How many checks and take-overs of the edit lock of an LVS note it let
+  /// out (#261).
+  int lvsNoteLocks = 0;
 
   /// What the LVS's pupil searches for the text of [lvsWritePupil] answered
   /// through the guard (#258): the one pupil of each answer, as (pupil ID,
@@ -1068,6 +1075,16 @@ class LiveWireGuard extends Interceptor {
         return _lvsWriteRefusal(one.action, one.params);
       }
     }
+    final lock =
+        uri.path == '/' &&
+            query.length == 3 &&
+            query['module'] == 'LVS' &&
+            query['file'] == 'jqDispatcher_item'
+        ? query['function']
+        : null;
+    if (lock != null && _lvsNoteLocks.contains(lock)) {
+      return _lvsLockRefusal(lock, form);
+    }
     return 'the live suite changes nothing in the LVS: it sends no LVS POST '
         'but the reads getStatusInfo (with pupilID) and the root of the class '
         'tree (treeBuilder, id 0) (#160), and the dispatcher\'s '
@@ -1078,7 +1095,35 @@ class LiveWireGuard extends Interceptor {
         'category\'s template (getCatParams, with catID) and the write '
         'rights (getCategories, with no fields) (#259); and no write but '
         'those of the run\'s notes of the test pupil, each as the one command '
-        'of its request (#258)';
+        'of its request (#258), and the check and take-over of their edit '
+        'lock (#261)';
+  }
+
+  /// The functions of the edit lock of an LVS note that an edit sends
+  /// (`jqDispatcher_item`, #261): its check, and its take-over. Not its
+  /// release (`deleteEditor`), which the library does not send.
+  static const _lvsNoteLocks = {'checkItemEditor', 'forceMeAsEditor'};
+
+  /// Why the edit lock [function] of an LVS note with the form [form] may
+  /// not go out, or `null` (#261): only for a note the run wrote, by the ID
+  /// the LVS answered last, with that `itemID` alone, in a run with a test
+  /// pupil. Its reasons name fields, never their values.
+  String? _lvsLockRefusal(String function, Map<dynamic, dynamic> form) {
+    if (lvsWritePupil == null || lvsWriteTarget == null) {
+      return 'the live suite locks no LVS note for an edit in this run: it '
+          'writes no LVS note (no test pupil, or no search answered it)';
+    }
+    if (form.length != 1 || !form.containsKey('itemID')) {
+      return 'the edit lock of an LVS note ($function) carries its itemID '
+          'alone';
+    }
+    final id = int.tryParse('${form['itemID']}');
+    if (id == null || !_lvsNotes.containsKey(id)) {
+      return 'it locks an LVS note that the run did not write, or that it '
+          'deleted, or whose ID the LVS changed with an edit';
+    }
+    lvsNoteLocks++;
+    return null;
   }
 
   /// The writes of an LVS note (#258), by subsystem and action, of the XML
@@ -2971,7 +3016,8 @@ class LiveWireGuard extends Interceptor {
   /// Records what the LVS's answer [body] to [options] says of the run's
   /// writes (#258): the test pupil, from an answer to a pupil search for the
   /// text of [lvsWritePupil]; the run's notes, from the answers to its saves
-  /// and edits (`showStartPage`), to its deletes (`updateDelItems`), and,
+  /// (`showStartPage`) and edits (`renderPupilNotes`, #261), to its deletes
+  /// (`updateDelItems`), and,
   /// once a save went out, to a read of the test pupil's notes of a category
   /// (`renderPupilNotes`). An answer it cannot read records nothing.
   void _recordLvsAnswer(RequestOptions options, String body) {
@@ -3005,8 +3051,14 @@ class LiveWireGuard extends Interceptor {
           if (category == categoryId) _lvsNotes[id] = category;
         }
       case ('lvs_pupils', 'editPupilNotes'):
+        // The LVS answers an edit with the notes of the category
+        // (renderPupilNotes, seen live, #261), where the old ID is gone;
+        // the short answer of a save is read too.
         final notes = [
-          for (final note in _lvsStartPageNotes(body, target.pupilId))
+          for (final note in [
+            ..._lvsStartPageNotes(body, target.pupilId),
+            ..._lvsCategoryRunNotes(body, target.pupilId),
+          ])
             if (note.$2 == categoryId) note,
         ];
         if (notes.isEmpty) return;
@@ -3026,19 +3078,25 @@ class LiveWireGuard extends Interceptor {
         }
       case ('lvs_cats', 'getUserCatItems')
           when lvsNoteSaves > 0 && params['userID'] == '${target.pupilId}':
-        for (final content in _lvsActionData(body, 'renderPupilNotes')) {
-          final parts = content.childElements.toList();
-          if (parts.length < 11 ||
-              parts[3].innerText.trim() != '${target.pupilId}') {
-            continue;
-          }
-          for (final note in parts[10].childElements) {
-            final run = _lvsRunNote(note, target.pupilId);
-            if (run != null) _lvsNotes[run.$1] = run.$2;
-          }
+        for (final (id, category) in _lvsCategoryRunNotes(
+          body,
+          target.pupilId,
+        )) {
+          _lvsNotes[id] = category;
         }
     }
   }
+
+  /// The notes of the run in [body], an answer with the notes of a category
+  /// of the pupil [pupilId] (`renderPupilNotes`, #161: a `content` whose
+  /// child [3] is the pupil's ID and [10] the notes): the answer to a read
+  /// of the category, and to an edit (#261), as (ID, category).
+  Iterable<(int, int)> _lvsCategoryRunNotes(String body, int pupilId) => [
+    for (final content in _lvsActionData(body, 'renderPupilNotes'))
+      if (content.childElements.toList() case final parts
+          when parts.length > 10 && parts[3].innerText.trim() == '$pupilId')
+        for (final note in parts[10].childElements) ?_lvsRunNote(note, pupilId),
+  ];
 
   /// The one pupil of [body], the LVS's answer to a pupil search (`{"pupils":
   /// [{"userID", "classID", ...}], ...}`, #160), as (pupil ID, class ID), or

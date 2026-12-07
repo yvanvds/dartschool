@@ -246,8 +246,9 @@ const lvsFixtureKinds = <LvsFixtureKind>[
     about:
         'Answers of the XML dispatcher, POST /?module=LVS&file=dispatcher '
         '(#161): the notes of a category (lvs_cats/getUserCatItems, action '
-        'renderPupilNotes) and all of a pupil\'s file (lvs_pupils/getUserData, '
-        'action renderPupilAllNotes).',
+        'renderPupilNotes, which answers the edit of a note too, #261) and '
+        'all of a pupil\'s file (lvs_pupils/getUserData, action '
+        'renderPupilAllNotes).',
     // `studierichting` and `classDesc` describe a class; `title` is a note's
     // title and a field's label (a school's own label: one that says
     // "test"); `keyword` a teacher's keyword on the pupil; `fileName` the
@@ -326,10 +327,11 @@ const lvsFixtureKinds = <LvsFixtureKind>[
     folder: 'notewrites',
     about:
         'Answers of the XML dispatcher to the writes of a note (#258): the '
-        'short answer to a save (lvs_pupils/savePupilNotes, #260) or an edit '
-        '(lvs_pupils/editPupilNotes, #261) with refreshPupilNotes 0, action '
-        'showStartPage; and the answer to a delete (lvs_items/delItem, #262), '
-        'action updateDelItems.',
+        'short answer to a save (lvs_pupils/savePupilNotes, #260) with '
+        'refreshPupilNotes 0, action showStartPage; and the answer to a '
+        'delete (lvs_items/delItem, #262), action updateDelItems. An edit '
+        '(lvs_pupils/editPupilNotes, #261) is answered with renderPupilNotes, '
+        'a fixture of the notes kind.',
     // As in `notes`: `studierichting` describes a class, `title` is a note's
     // title, `fileName` the name of an attachment. A pupilnote's
     // `userName` and `groupName` are common.

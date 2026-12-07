@@ -20,6 +20,9 @@
 // assignees (`fixedData.assignees`, who are notified), and it holds the
 // values that keep a write to that one note (`itemID` `0` for a new note,
 // `bulkEdit` `0` for an edit, `itemType` `1`, a pupil's note, for a delete).
+// The edit lock of a note (#261: `jqDispatcher_item`'s `checkItemEditor`
+// and `forceMeAsEditor`, with the note's ID) is on that list too; its
+// `deleteEditor`, and every other lock of the LVS, is not.
 // The LVS itself checks less than its web client (#258): no write right, no
 // mandatory field, no required title; the services check those before they
 // send.
@@ -228,6 +231,7 @@ sealed class LvsRequest {
     this.fixedQuery = const {},
     this.queryFields = const {},
     this.formFields = const {},
+    this.checkedForm = const {},
     this.command,
     this.headers = const {},
   });
@@ -249,8 +253,14 @@ sealed class LvsRequest {
   /// The other query fields the request may carry, with any value.
   final Set<String> queryFields;
 
-  /// The form fields a `POST` may carry, with any value.
+  /// The form fields a `POST` may carry, with any value but those of
+  /// [checkedForm].
   final Set<String> formFields;
+
+  /// The form fields a `POST` must carry, each with a value that its check
+  /// allows (#261): the ID of the note of an edit lock. [formFields] holds
+  /// them too.
+  final Map<String, bool Function(String value)> checkedForm;
 
   /// For a request of the XML dispatcher: the one command its `command`
   /// form field must hold. `null` for the other reads.
@@ -286,6 +296,10 @@ sealed class LvsRequest {
     }
     if (method.toUpperCase() != 'POST' && form.isNotEmpty) return false;
     if (!form.keys.every(formFields.contains)) return false;
+    for (final MapEntry(:key, value: check) in checkedForm.entries) {
+      final value = form[key];
+      if (value == null || !check(value)) return false;
+    }
     final command = this.command;
     return command == null || command.allows(form['command']);
   }
@@ -307,7 +321,9 @@ final class LvsRead extends LvsRequest {
 
 /// A write of a note (#258): one of [LvsWire.writes], a command of the LVS's
 /// XML dispatcher (`POST /?module=LVS&file=dispatcher`, form field `command`
-/// alone), sent by [LvsWire.dispatchWrite] once.
+/// alone), sent by [LvsWire.dispatchWrite] once; or a function of one of
+/// its JSON dispatchers ([LvsWrite.function], the edit lock of a note,
+/// #261), sent by [LvsWire.sendWrite] once.
 final class LvsWrite extends LvsRequest {
   const LvsWrite({required super.what, required LvsCommand super.command})
     : super(
@@ -316,6 +332,16 @@ final class LvsWrite extends LvsRequest {
         fixedQuery: LvsWire.dispatcherQuery,
         formFields: const {'command'},
       );
+
+  /// A write to a JSON dispatcher of the LVS (#261): `POST /` with the
+  /// [fixedQuery] `module`, `file` and `function`, and the form fields
+  /// [formFields], each of [checkedForm] with a value its check allows.
+  const LvsWrite.function({
+    required super.what,
+    required super.fixedQuery,
+    required super.formFields,
+    required super.checkedForm,
+  }) : super(method: 'POST', path: '/');
 }
 
 /// Sends the reads of the LVS services, and only those ([reads]), and the
@@ -725,13 +751,48 @@ final class LvsWire {
     ),
   );
 
-  /// Every write the LVS services may send (#258). Any other is refused with
-  /// a [SmartschoolLvsRequestNotAllowedError] before it is sent, and so is a
-  /// write sent as a read.
+  /// The check of a note's edit lock before an edit (#261), as the web
+  /// client sends it when it opens a note for editing: `POST
+  /// /?module=LVS&file=jqDispatcher_item&function=checkItemEditor` with the
+  /// note's `itemID`, answered with JSON `{"editorExists": 0}`, or `1` with
+  /// texts for its dialog when someone else edits the note (seen live,
+  /// 2026-12-04). A write: whether the check also takes the lock for the
+  /// account was not captured.
+  static const noteEditorCheck = LvsWrite.function(
+    what: "the check of a note's edit lock",
+    fixedQuery: {
+      'module': 'LVS',
+      'file': 'jqDispatcher_item',
+      'function': 'checkItemEditor',
+    },
+    formFields: {'itemID'},
+    checkedForm: {'itemID': _isId},
+  );
+
+  /// The take-over of a note's edit lock (#261), as the web client sends it
+  /// when its user goes on with the edit of a note someone else edits:
+  /// `POST /?module=LVS&file=jqDispatcher_item&function=forceMeAsEditor`
+  /// with the note's `itemID`.
+  static const noteEditorForce = LvsWrite.function(
+    what: "the take-over of a note's edit lock",
+    fixedQuery: {
+      'module': 'LVS',
+      'file': 'jqDispatcher_item',
+      'function': 'forceMeAsEditor',
+    },
+    formFields: {'itemID'},
+    checkedForm: {'itemID': _isId},
+  );
+
+  /// Every write the LVS services may send (#258, #261). Any other is
+  /// refused with a [SmartschoolLvsRequestNotAllowedError] before it is
+  /// sent, and so is a write sent as a read.
   static final List<LvsWrite> writes = List.unmodifiable([
     saveNote,
     editNote,
     deleteNote,
+    noteEditorCheck,
+    noteEditorForce,
   ]);
 
   /// The write of [writes] that a request of [method] to [path] with [query]
@@ -1003,6 +1064,21 @@ final class LvsWire {
         cause: e,
       );
     }
+  }
+
+  /// Checks [response], the answer to [request] whose content the service
+  /// does not read (#261: the take-over of a note's edit lock, whose answer
+  /// was not captured). Throws a [SmartschoolLvsAccessDeniedError] for a
+  /// refusal (as [json]) and a [SmartschoolLvsError] for another status than
+  /// `200`; any answer with `200` is taken, an empty one too. Never quotes
+  /// the answer.
+  static void accepted(Response<String> response, LvsRequest request) {
+    final status = response.statusCode ?? 0;
+    final body = (response.data ?? '').trim().toLowerCase();
+    if (status == 200 && !_sentToStartPage(response) && body != _noAccess) {
+      return;
+    }
+    _body(response, request);
   }
 
   /// The data of the action [answer] in [response], the XML dispatcher's

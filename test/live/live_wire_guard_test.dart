@@ -1036,10 +1036,12 @@ class _Smartschool implements HttpClientAdapter {
     return _answer(jsonEncode(fiche), contentType: json);
   }
 
-  /// The LVS dispatcher's answer to [command] (#161, #258): to the save or
-  /// the edit of a note, the short answer (notewrites/saved.xml) with the
-  /// title sent and a new ID; to a delete, notewrites/deleted.xml with the
-  /// ID sent; to a read, the notes of a category or all of a pupil's file.
+  /// The LVS dispatcher's answer to [command] (#161, #258): to the save of
+  /// a note, the short answer (notewrites/saved.xml) with the title sent
+  /// and a new ID; to its edit, the notes of its category
+  /// (notes/category_edit.xml) with the note under a new ID and the title
+  /// sent (#261); to a delete, notewrites/deleted.xml with the ID sent; to a
+  /// read, the notes of a category or all of a pupil's file.
   ResponseBody _lvsDispatcherAnswer(String command) {
     const xml = 'application/xml; charset=UTF-8';
     final params = {
@@ -1058,7 +1060,7 @@ class _Smartschool implements HttpClientAdapter {
       return lvsWriteAnswers.removeAt(0);
     }
     switch (action) {
-      case 'savePupilNotes' || 'editPupilNotes':
+      case 'savePupilNotes':
         final fixed = jsonDecode(params['fixedData']!) as Map;
         return _answer(
           _lvsFixture('notewrites/saved.xml')
@@ -1067,6 +1069,17 @@ class _Smartschool implements HttpClientAdapter {
                 'dartschool test Testnotitie.',
                 '${fixed['title']}',
               ),
+          contentType: xml,
+        );
+      // The LVS answers an edit with the notes of the category, the note
+      // under a new ID (renderPupilNotes, seen live, #261).
+      case 'editPupilNotes':
+        final fixed = jsonDecode(params['fixedData']!) as Map;
+        return _answer(
+          _lvsFixture('notes/category_edit.xml')
+              .replaceAll('900411', params['catID']!)
+              .replaceAll('900321', '${_nextLvsNote++}')
+              .replaceFirst('Testnotitie over de les.', '${fixed['title']}'),
           contentType: xml,
         );
       case 'delItem':
@@ -1507,6 +1520,20 @@ Future<Response<String>> _lvsPost(
 ) => _dio(server, guard).post<String>(
   '/?module=LVS&file=dispatcher',
   data: {'command': command},
+  options: Options(contentType: Headers.formUrlEncodedContentType),
+);
+
+/// Sends the edit lock [function] of an LVS note (#261:
+/// `jqDispatcher_item`'s `checkItemEditor` or `forceMeAsEditor`) with [form]
+/// through [guard], as LvsService.editNote does.
+Future<Response<String>> _lvsLockPost(
+  _Smartschool server,
+  LiveWireGuard guard,
+  String function,
+  Map<String, String> form,
+) => _dio(server, guard).post<String>(
+  '/?module=LVS&file=jqDispatcher_item&function=$function',
+  data: form,
   options: Options(contentType: Headers.formUrlEncodedContentType),
 );
 
@@ -5628,6 +5655,100 @@ void main() {
       expect(_violations(guard), [
         for (var i = 0; i < 4; i++) contains('the run did not write'),
       ]);
+    });
+
+    test("lets out the check and the take-over of the edit lock of the run's "
+        'note, by the ID the LVS answered last (#261)', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, guard) = await _lvsWriteRun(server);
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+
+      await _lvsLockPost(server, guard, 'checkItemEditor', {
+        'itemID': '900321',
+      });
+      await _lvsLockPost(server, guard, 'forceMeAsEditor', {
+        'itemID': '900321',
+      });
+      await _lvsPost(server, guard, _lvsEditCommand(_lvsEdit(900321)));
+      await _lvsLockPost(server, guard, 'checkItemEditor', {
+        'itemID': '900322',
+      });
+
+      expect(guard.lvsNoteLocks, 3);
+      expect(server.log.where((line) => line.contains('jqDispatcher_item')), [
+        'POST /?module=LVS&file=jqDispatcher_item&function=checkItemEditor',
+        'POST /?module=LVS&file=jqDispatcher_item&function=forceMeAsEditor',
+        'POST /?module=LVS&file=jqDispatcher_item&function=checkItemEditor',
+      ]);
+      expect(guard.violations, isEmpty);
+    });
+
+    test('refuses the edit lock of a note that is not the run\'s, by an older '
+        'ID, with more than its itemID, its release, and in a run without '
+        'a test pupil (#261)', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, guard) = await _lvsWriteRun(server);
+      await _lvsPost(server, guard, _lvsSaveCommand(_lvsNote()));
+      await _lvsPost(server, guard, _lvsEditCommand(_lvsEdit(900321)));
+
+      final refused = <(String, String, Map<String, String>, String)>[
+        // category.xml's note: not the run's.
+        (
+          'another note',
+          'checkItemEditor',
+          {'itemID': '900301'},
+          'the run did not write',
+        ),
+        // The run's note before its edit.
+        (
+          'an older ID',
+          'forceMeAsEditor',
+          {'itemID': '900321'},
+          'the run did not write',
+        ),
+        ('no itemID', 'checkItemEditor', const {}, 'its itemID alone'),
+        (
+          'a field more',
+          'checkItemEditor',
+          {'itemID': '900322', 'pupilID': '900001'},
+          'its itemID alone',
+        ),
+        // The release, which the library does not send.
+        (
+          'deleteEditor',
+          'deleteEditor',
+          {'itemID': '900322'},
+          'changes nothing in the LVS',
+        ),
+      ];
+      for (final (why, function, form, _) in refused) {
+        await expectLater(
+          _lvsLockPost(server, guard, function, form),
+          throwsA(isA<DioException>()),
+          reason: why,
+        );
+      }
+      final other = _Smartschool(replyForm: _replyFormFromOwn);
+      final (_, unnamed) = await _lvsWriteRun(other, pupil: null);
+      await expectLater(
+        _lvsLockPost(other, unnamed, 'checkItemEditor', {'itemID': '900322'}),
+        throwsA(isA<DioException>()),
+      );
+
+      expect(guard.lvsNoteLocks, 0);
+      expect(
+        server.log.where((line) => line.contains('jqDispatcher_item')),
+        isEmpty,
+      );
+      final violations = _violations(guard);
+      expect(violations, [
+        for (final (_, _, _, reason) in refused) contains(reason),
+      ]);
+      for (final violation in violations) {
+        expect(violation, isNot(contains('9003')));
+      }
+      expect(_violations(unnamed), [contains('locks no LVS note')]);
+      expect(other.log, isEmpty);
     });
 
     test('a note of the run that a read of the test pupil\'s notes lists may '

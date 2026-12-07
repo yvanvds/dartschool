@@ -71,14 +71,17 @@ abstract final class LvsNoteAnswers {
   /// pupil (#168), a [SmartschoolLvsPupilNotFoundError] for the LVS's
   /// placeholder pupil, a [SmartschoolLvsCategoryNotFoundError] for a
   /// category it does not know, and a [SmartschoolLvsError] for an unknown
-  /// shape.
+  /// shape, naming [request], the request answered: the read of the notes,
+  /// or the edit of a note, which the LVS answers with the notes of its
+  /// category too (seen live, #261).
   static List<LvsNote> categoryNotes(
     XmlElement content, {
     required int pupilId,
     required int classId,
     required int categoryId,
+    LvsRequest request = LvsWire.categoryNotes,
   }) {
-    const read = LvsWire.categoryNotes;
+    final read = request;
     final parts = content.childElements.toList();
     if (parts.length < 10) {
       throw LvsWire.unknownShape(read, 'fewer than 10 parts');
@@ -171,7 +174,7 @@ abstract final class LvsNoteAnswers {
   /// answer without a pupil ID it can read is an unknown shape.
   static void _checkPupil(
     String answered,
-    LvsRead read, {
+    LvsRequest read, {
     required int pupilId,
   }) {
     final id = LvsWire.tryId(answered);
@@ -221,7 +224,7 @@ abstract final class LvsNoteAnswers {
   }
 
   /// Whether `hasData` says the answer holds data.
-  static bool _hasData(XmlElement part, LvsRead read) {
+  static bool _hasData(XmlElement part, LvsRequest read) {
     final value = LvsWire.tryId(_text(part));
     if (value == null) throw LvsWire.unknownShape(read, 'hasData');
     return value != 0;
@@ -231,7 +234,7 @@ abstract final class LvsNoteAnswers {
   /// categories whose notes come without their `catName`.
   static List<LvsNote> _notes(
     XmlElement notes,
-    LvsRead read, {
+    LvsRequest read, {
     required int pupilId,
     Map<int, String> categoryNames = const {},
   }) => [
@@ -247,7 +250,7 @@ abstract final class LvsNoteAnswers {
 
   static LvsNote _note(
     XmlElement note,
-    LvsRead read,
+    LvsRequest read,
     String where, {
     required int pupilId,
     required Map<int, String> categoryNames,
@@ -289,10 +292,32 @@ abstract final class LvsNoteAnswers {
         for (final (i, field) in parts[11].childElements.indexed)
           _field(field, read, '$where.params[$i]'),
       ],
+      rights: _rights(_text(parts[7])),
     );
   }
 
-  static LvsNoteField _field(XmlElement field, LvsRead read, String where) {
+  /// The rights of a note (#261): JSON `{"edit": <n>, "del": <n>, ...}`, a
+  /// number each (`>0` allowed, `0` not, `-1` not shown). Read leniently: a
+  /// right whose value is not a whole number is left out, and rights that
+  /// are not a JSON object are none (a read of the notes does not fail on
+  /// them; an edit without its right is refused).
+  static Map<String, int> _rights(String value) {
+    final text = value.trim();
+    if (text.isEmpty) return const {};
+    final Object? json;
+    try {
+      json = jsonDecode(text);
+    } on FormatException {
+      return const {};
+    }
+    if (json is! Map) return const {};
+    return Map.unmodifiable({
+      for (final MapEntry(:key, :value) in json.entries)
+        if (LvsWire.tryId(value) case final int right) '$key': right,
+    });
+  }
+
+  static LvsNoteField _field(XmlElement field, LvsRequest read, String where) {
     final parts = field.childElements.toList();
     if (parts.length < 6) {
       throw LvsWire.unknownShape(read, '$where: fewer than 6 parts');
@@ -361,7 +386,7 @@ abstract final class LvsNoteAnswers {
   }
 
   /// The option IDs of a choice's `val`: comma-separated, or empty.
-  static List<int> _optionIds(String value, LvsRead read, String where) {
+  static List<int> _optionIds(String value, LvsRequest read, String where) {
     final ids = <int>[];
     for (final part in value.split(',')) {
       if (part.trim().isEmpty) continue;
@@ -379,7 +404,7 @@ abstract final class LvsNoteAnswers {
   /// `{}`).
   static List<LvsAttachment> _attachments(
     String value,
-    LvsRead read,
+    LvsRequest read,
     String where,
   ) {
     if (value.trim().isEmpty) return const [];
@@ -402,7 +427,7 @@ abstract final class LvsNoteAnswers {
   static LvsAttachment _attachment(
     Object? key,
     Object? file,
-    LvsRead read,
+    LvsRequest read,
     String where,
   ) {
     final id = LvsWire.tryId('$key');
@@ -420,7 +445,7 @@ abstract final class LvsNoteAnswers {
   }
 
   /// The JSON in [part], named [name] for messages.
-  static Object? _json(XmlElement part, LvsRead read, String name) {
+  static Object? _json(XmlElement part, LvsRequest read, String name) {
     final text = _text(part).trim();
     if (text.isEmpty) return null;
     try {

@@ -1,6 +1,6 @@
-/// Models of the writes of a note in the LVS (#260): the value of a field
-/// of a new note ([LvsFieldValue]) and what the LVS answered a write with
-/// ([LvsNoteRef]).
+/// Models of the writes of a note in the LVS (#260, #261): the value of a
+/// field of a new or an edited note ([LvsFieldValue]) and what the LVS
+/// answered a write with ([LvsNoteRef]).
 ///
 /// What a note says is about a pupil: these models print no value in
 /// `toString()`, as the other LVS models do (`doc/lvs-privacy.md`, rule 6).
@@ -14,7 +14,8 @@ import 'lvs_template_models.dart';
 import 'lvs_time.dart';
 
 /// The value of a field of a note that the library writes
-/// (`LvsService.addNote`, #260), by the field's type
+/// (`LvsService.addNote`, #260, and `LvsService.editNote`, #261), by the
+/// field's type
 /// ([LvsTemplateField.type] of the category's template):
 ///
 /// - [LvsFieldValue.text]: a text ([LvsNoteFieldType.text]);
@@ -27,10 +28,12 @@ import 'lvs_time.dart';
 /// A heading ([LvsNoteFieldType.heading]) takes no value, nor does a type the
 /// library does not know. Attachments ([LvsNoteFieldType.attachment]) take
 /// files, which the library does not upload yet (#263): leave such a field
-/// out, and the note has no attachments there.
+/// out, and a new note has no attachments there, an edited note keeps its
+/// own.
 ///
-/// `LvsService.addNote` checks each value against its field before it sends
-/// anything: the type, and that an option is one of the field's.
+/// `LvsService.addNote` and `editNote` check each value against its field
+/// before they send anything: the type, and that an option is one of the
+/// field's.
 final class LvsFieldValue {
   const LvsFieldValue._(
     this._kind,
@@ -199,6 +202,48 @@ lvsFieldValueParts(LvsFieldValue value) => (
   text: value._text,
   optionIds: value._optionIds,
 );
+
+/// The value of [field], a field of a note as the LVS answered it (#161),
+/// as `variableData` takes it back on an edit (#261), which sends every
+/// field: an edit replaces the whole note, and a field left out is emptied.
+/// `null` for a field that holds nothing to send (an empty text, no option,
+/// no day), which an edit leaves out: it stays empty.
+///
+/// - a text and a rich text: as read ([LvsNoteField.rawValue], the HTML of a
+///   rich text), not trimmed;
+/// - a radio and a select: the option's ID ([LvsNoteField.optionIds]);
+/// - check boxes, read as `"<id>,<id>"`: sent as `"<id>/<id>/"`, as
+///   [LvsFieldValue.options] sends them;
+/// - a date: its moment as read, a Unix time ([LvsNoteField.date]); a value
+///   that is not a time (the LVS's `current`) as read.
+///
+/// Throws a [StateError] for a heading, an attachment field and a type the
+/// library does not know: they are not sent this way (`LvsService.editNote`
+/// leaves a heading out, sends a new upload directory for an attachment
+/// field, and refuses a value of an unknown type).
+String? lvsWireValueOfField(LvsNoteField field) {
+  String? orNull(String value) => value.isEmpty ? null : value;
+  switch (field.type) {
+    case LvsNoteFieldType.text:
+      return orNull(field.rawValue);
+    case LvsNoteFieldType.richText:
+      return orNull(field.html ?? field.rawValue);
+    case LvsNoteFieldType.radio || LvsNoteFieldType.select:
+      return orNull(field.optionIds.join(','));
+    case LvsNoteFieldType.checkbox:
+      return orNull(field.optionIds.map((id) => '$id/').join());
+    case LvsNoteFieldType.date:
+      final date = field.date;
+      if (date != null) return '${date.millisecondsSinceEpoch ~/ 1000}';
+      return orNull(field.rawValue.trim());
+    case LvsNoteFieldType.heading ||
+        LvsNoteFieldType.attachment ||
+        LvsNoteFieldType.unknown:
+      throw StateError(
+        'A field of type ${field.type.name} is not sent back as it was read.',
+      );
+  }
+}
 
 /// The Unix time (seconds) of [hour] o'clock in Belgian time on the day of
 /// [day]: its year, month and day fields, its time and time zone not used.

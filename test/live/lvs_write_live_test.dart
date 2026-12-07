@@ -10,8 +10,10 @@
 // named in the code), reads it back and compares it with what it sent, and
 // deletes it in a tearDown that also runs when the test failed; then it
 // checks that no note of the live suite is left on the test pupil
-// (doc/lvs-privacy.md, "Writes"). The writes of #261 to #263 add their
-// checks here the same way.
+// (doc/lvs-privacy.md, "Writes"). #261 writes a second note, edits its
+// title, its date and one value, checks its new ID and that every other
+// field is kept, and deletes it by its current ID the same way. The writes
+// of #262 and #263 add their checks here the same way.
 //
 // **Opt-in twice**: local and on demand only, as messages_live_test.dart
 // (see there and dart_test.yaml), and only with the test pupil named in the
@@ -217,6 +219,112 @@ void main() {
         }
         expect(run.guard.violations, isEmpty);
       });
+
+      // #261: a note of the run, edited: its title, its date and time, and
+      // one value change; it gets a new ID, and every other field is kept
+      // (compared with the note as read before the edit, as bools and
+      // counts: nothing of the answers is printed). Deleted in a tearDown
+      // by its current ID, which also runs when the test fails.
+      test('an edit changes the title, the date and one value, gives the '
+          'note a new ID, and keeps every other field (#261)', () async {
+        final found = await lvs.searchPupils(pupil!.search);
+        expect(found.length, 1);
+        final pupilId = found.single.pupilId;
+        final classId = pupil.classId;
+        expect(run.guard.lvsWriteTarget?.pupilId == pupilId, isTrue);
+
+        final (categoryId, template) = await _richestTemplate(lvs, classId);
+        final values = _valuesFor(template);
+        final change = _changeFor(template);
+        expect(change != null, isTrue);
+        addTearDown(
+          () => _deleteRunNotes(
+            run,
+            lvs,
+            pupilId: pupilId,
+            classId: classId,
+            categoryId: categoryId,
+          ),
+        );
+
+        final day = _noteDay();
+        final added = await lvs.addNote(
+          pupilId: pupilId,
+          classId: classId,
+          categoryId: categoryId,
+          title: '$liveLvsNotePrefix ${run.tag} edit',
+          values: {
+            for (final MapEntry(:key, :value) in values.entries)
+              key: value.value,
+          },
+          day: day,
+        );
+        Future<List<LvsNote>> read() => lvs.getNotes(
+          pupilId: pupilId,
+          classId: classId,
+          categoryId: categoryId,
+        );
+        final before = (await read()).where((n) => n.id == added.noteId);
+        expect(before.length, 1);
+        final note = before.single;
+        expect(note.canEdit, isTrue);
+
+        final title = '$liveLvsNotePrefix ${run.tag} edited';
+        // Exact, to the second (#261): a moment of the note's day that is
+        // neither noon nor the time the LVS saved the note.
+        final date = DateTime(day.year, day.month, day.day, 8, 15, 30);
+        final (paramId, sent) = change!;
+        final ref = await lvs.editNote(
+          pupilId: pupilId,
+          classId: classId,
+          note: note,
+          title: title,
+          values: {paramId: sent.value},
+          date: date,
+        );
+
+        expect(ref.noteId == note.id, isFalse);
+        expect(ref.pupilId == pupilId, isTrue);
+        expect(ref.classId == classId, isTrue);
+        expect(ref.categoryId == categoryId, isTrue);
+        expect(run.guard.lvsNoteEdits, 1);
+        expect(run.guard.lvsNoteLocks, 1);
+        expect(run.guard.lvsNotesWritten.contains(ref.noteId), isTrue);
+        expect(run.guard.lvsNotesWritten.contains(note.id), isFalse);
+
+        final notes = await read();
+        expect(notes.where((n) => n.id == note.id).length, 0);
+        final edited = notes.where((n) => n.id == ref.noteId).toList();
+        expect(edited.length, 1);
+        final after = edited.single;
+        expect(after.title == title, isTrue);
+        expect(_seconds(after.date) == _seconds(date), isTrue);
+        expect(after.isConfidential == note.isConfidential, isTrue);
+        expect(after.canEdit, isTrue);
+        for (final (i, field) in template.fields.indexed) {
+          final reason = 'template.fields[$i] (type ${field.type.name})';
+          final was = note.fields.where((f) => f.paramId == field.paramId);
+          final now = after.fields.where((f) => f.paramId == field.paramId);
+          if (field.paramId == paramId) {
+            expect(now.length, 1, reason: reason);
+            expect(sent.matches(now.single), isTrue, reason: reason);
+            expect(_sameValue(was.single, now.single), isFalse, reason: reason);
+            continue;
+          }
+          if (field.type == LvsNoteFieldType.heading) continue;
+          expect(now.length == was.length, isTrue, reason: reason);
+          if (was.isEmpty) continue;
+          // Kept: the value as before, and the attachments (none: the new
+          // upload directory of the edit added none, #263).
+          expect(_sameValue(was.single, now.single), isTrue, reason: reason);
+          expect(
+            now.single.attachments.length == was.single.attachments.length,
+            isTrue,
+            reason: reason,
+          );
+        }
+        expect(run.guard.violations, isEmpty);
+      });
     },
   );
 }
@@ -343,6 +451,71 @@ Map<int, _Sent> _valuesFor(LvsNoteTemplate template) {
   return values;
 }
 
+/// A field of [template] for the edit of #261 to change, with a value that
+/// differs from the one [_valuesFor] gives it: a text, else a choice with a
+/// second option, else check boxes (the first option alone), else a date;
+/// `null` when the template has none of them.
+(int, _Sent)? _changeFor(LvsNoteTemplate template) {
+  const text = 'Testnotitie. Bewerkt.';
+  final changes = <LvsNoteFieldType, (int, _Sent)>{};
+  for (final field in template.fields) {
+    final options = [for (final option in field.options) option.id];
+    final (int, _Sent)? change = switch (field.type) {
+      LvsNoteFieldType.text => (
+        field.paramId,
+        (value: LvsFieldValue.text(text), matches: (f) => f.value == text),
+      ),
+      LvsNoteFieldType.radio ||
+      LvsNoteFieldType.select when options.length > 1 => (
+        field.paramId,
+        (
+          value: LvsFieldValue.option(options[1]),
+          matches: (f) =>
+              f.optionIds.length == 1 && f.optionIds.single == options[1],
+        ),
+      ),
+      LvsNoteFieldType.checkbox when options.length > 1 => (
+        field.paramId,
+        (
+          value: LvsFieldValue.options([options.first]),
+          matches: (f) => _sameIds(f.optionIds, [options.first]),
+        ),
+      ),
+      LvsNoteFieldType.date => (
+        field.paramId,
+        (
+          value: LvsFieldValue.date(_changedDay),
+          matches: (f) =>
+              f.date != null && lvsDayOf(f.date!) == _isoDay(_changedDay),
+        ),
+      ),
+      _ => null,
+    };
+    if (change != null) changes.putIfAbsent(field.type, () => change);
+  }
+  return changes[LvsNoteFieldType.text] ??
+      changes[LvsNoteFieldType.radio] ??
+      changes[LvsNoteFieldType.select] ??
+      changes[LvsNoteFieldType.checkbox] ??
+      changes[LvsNoteFieldType.date];
+}
+
+/// The day a date field gets in the edit of #261: made up, another than
+/// [_dateDay].
+final _changedDay = DateTime(2030, 10, 2);
+
+/// Whether [a] and [b], the same field of a note before and after an edit,
+/// hold the same value: as the LVS stored it, the options in any order.
+bool _sameValue(LvsNoteField a, LvsNoteField b) =>
+    a.type == b.type &&
+    a.value == b.value &&
+    a.html == b.html &&
+    _sameIds(a.optionIds, b.optionIds) &&
+    a.date == b.date;
+
+/// The Unix time of [instant].
+int _seconds(DateTime instant) => instant.millisecondsSinceEpoch ~/ 1000;
+
 /// Whether [a] and [b] hold the same IDs, in any order.
 bool _sameIds(Iterable<int> a, Iterable<int> b) =>
     (a.toList()..sort()).join(',') == (b.toList()..sort()).join(',');
@@ -371,6 +544,12 @@ String _isoDay(DateTime day) =>
 /// run in the category, and no note of any run of the live suite in the
 /// test pupil's file. Counts only.
 ///
+/// It reads the category first: the guard takes the notes with a title of
+/// the run that it lists as the run's, under their current ID. A delete by
+/// an older ID of an edited note answers "deleted" but leaves the note
+/// (seen live, #261), so a note whose edit answer the guard could not read
+/// is deleted by its current ID too.
+///
 /// Until #262 adds LvsService's delete, it sends the delete of the
 /// allowlist of writes itself (lvs_items/delItem, itemType 1).
 Future<void> _deleteRunNotes(
@@ -380,6 +559,11 @@ Future<void> _deleteRunNotes(
   required int classId,
   required int categoryId,
 }) async {
+  await lvs.getNotes(
+    pupilId: pupilId,
+    classId: classId,
+    categoryId: categoryId,
+  );
   final wire = LvsWire(run.client);
   for (final id in run.guard.lvsNotesWritten.toList()) {
     final response = await wire.dispatchWrite(LvsWire.deleteNote, {

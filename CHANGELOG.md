@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.7 - 2026-12-07
 
 ### Can break a build
 - New top-level names (#259): `LvsCategoryRight`, `LvsCategoryRights`, `LvsFieldOption`, `LvsNoteTemplate`, `LvsTemplateField`.

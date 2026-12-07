@@ -1,22 +1,30 @@
 import 'dart:convert';
+import 'dart:io';
 
 import '../exceptions.dart';
 import '../models/lvs_absence_models.dart';
 import '../models/lvs_models.dart';
 import '../models/lvs_plan_models.dart';
 import '../models/lvs_results_models.dart';
+import '../models/lvs_template_models.dart';
+import '../models/lvs_write_models.dart';
 import '../session.dart';
 import 'lvs_absence_answers.dart';
 import 'lvs_note_answers.dart';
 import 'lvs_plan_answers.dart';
 import 'lvs_result_answers.dart';
+import 'lvs_template_answers.dart';
 import 'lvs_wire.dart';
+import 'lvs_write_answers.dart';
+import 'smartschool_uploader.dart';
 
 export '../models/lvs_absence_models.dart';
 export '../models/lvs_models.dart';
 export '../models/lvs_plan_models.dart';
 export '../models/lvs_results_models.dart';
+export '../models/lvs_template_models.dart';
 export '../models/lvs_time.dart' show lvsDayOf;
+export '../models/lvs_write_models.dart' show LvsFieldValue, LvsNoteRef;
 
 /// Reads Smartschool's pupil tracking system (LVS, "leerlingvolgsysteem",
 /// `/?module=LVS`) **as the logged-in teacher** (#160): finds a pupil by
@@ -29,7 +37,11 @@ export '../models/lvs_time.dart' show lvsDayOf;
 /// [getSupportPlanPeriods], [getProfileSketch], #163); and the pupil's
 /// absences ([getAbsences], #164). [checkAccess] tells whether the account
 /// may use the LVS, and [checkAccessDetails] how many classes it may see
-/// there (#184).
+/// there (#184). [getNoteTemplate] reads the fields of a note category, and
+/// [getCategoryRights] where the account may write (#259): the school's
+/// configuration, no pupil. [addNote] writes a new note in a pupil's file
+/// (#260), after it checked both, [editNote] changes one (#261), and
+/// [deleteNote] deletes one, for good (#262).
 ///
 /// ```dart
 /// final lvs = LvsService(client);
@@ -55,15 +67,17 @@ export '../models/lvs_time.dart' show lvsDayOf;
 /// }
 /// ```
 ///
-/// **Only reads, by an allowlist.** The LVS has writes right next to its
-/// reads, some on the same URL (`PUT /LVS/Message`, `PUT /LVS/Watch`,
-/// `setLastPupil`, which the web client sends for every pupil it shows, the
-/// "viewed" flags, the edit locks). The service sends only its reads, each
-/// on an explicit list (method, path, query and form fields), and refuses
-/// any other request before it is sent
-/// ([SmartschoolLvsRequestNotAllowedError]). It never sends what the web
-/// client sends "on the side" either: reading a pupil's file here does not
-/// make it the last pupil the account viewed, and marks nothing as seen.
+/// **Reads, and the writes of a note, by allowlists.** The LVS has writes
+/// right next to its reads, some on the same URL (`PUT /LVS/Message`,
+/// `PUT /LVS/Watch`, `setLastPupil`, which the web client sends for every
+/// pupil it shows, the "viewed" flags, the edit locks). The service sends
+/// only its reads, each on an explicit list (method, path, query and form
+/// fields), and the writes of a note on a list of their own ([addNote],
+/// [editNote], [deleteNote], #258), and refuses any other request before
+/// it is sent ([SmartschoolLvsRequestNotAllowedError]). It never sends what
+/// the web client sends "on the side" either: reading a pupil's file here
+/// does not make it the last pupil the account viewed, and marks nothing as
+/// seen.
 ///
 /// The requests (read from the LVS's own JavaScript, and tried live without
 /// a pupil, 2026-10-21):
@@ -81,6 +95,23 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   `renderPupilNotes` (#161);
 /// - [getAllNotes]: the same dispatcher with `lvs_pupils/getUserData`,
 ///   answered with `renderPupilAllNotes` (#161);
+/// - [getNoteTemplate]: the same dispatcher with `lvs_cats/getCatParams`,
+///   answered with `renderCatParamsObject`, and [getCategoryRights]:
+///   `POST /?module=LVS&file=jqDispatcher_settings&function=getCategories`,
+///   answered with JSON as text (#259);
+/// - [addNote]: those two reads, the upload of its files, if any (#263:
+///   `GET /upload/api/v1/get-upload-directory` for each attachment field with
+///   files, and `POST /Upload/Upload/Index` for each file), then the same
+///   dispatcher with `lvs_pupils/savePupilNotes`, answered with
+///   `showStartPage` (#260);
+/// - [editNote]: those two reads, `GET /upload/api/v1/get-upload-directory`
+///   for each attachment field and the upload of its new files, if any
+///   (#263), the check of the note's edit lock
+///   (`jqDispatcher_item`: `checkItemEditor`, and `forceMeAsEditor` when
+///   forced), then the dispatcher with `lvs_pupils/editPupilNotes`, answered
+///   with the notes of the category, `renderPupilNotes` (#261);
+/// - [deleteNote]: the dispatcher with `lvs_items/delItem`, answered with
+///   `updateDelItems` (#262);
 /// - the results (#162): the GETs of the results app that the file's
 ///   "Resultaten" section shows, `/LVS/Results/getConfiguration`,
 ///   `getperiods`, `getcourses`, `getevaluationsofuser`, `getfeedback` and
@@ -125,7 +156,17 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   rights and a pupil account was not captured. For the results, a `403`
 ///   is what the results app takes for "no access" (#162): with
 ///   [checkAccess] `true`, the account may use the LVS but not see the
-///   pupil's results.
+///   pupil's results. [deleteNote] gets the text `geen toegang` for a note
+///   the LVS does not know, as for a refusal (#262).
+/// - [SmartschoolLvsNoWriteRightError] (a
+///   [SmartschoolLvsAccessDeniedError]): [addNote] or [editNote] found that
+///   the account may not write a note in the category for a pupil of the
+///   class, [editNote] that the note's rights do not let it edit the
+///   note ([LvsNote.canEdit]), or [deleteNote] that they do not let it
+///   delete the note ([LvsNote.canDelete]). Nothing was sent.
+/// - [SmartschoolLvsNoteLockedError] (a [SmartschoolLvsError]): [editNote]
+///   found that someone else edits the note (the LVS's edit lock). The edit
+///   was not sent.
 /// - [SmartschoolLvsPupilNotFoundError] (a [SmartschoolLvsError]):
 ///   [getPupilFile] or [getNotes] got the LVS's placeholder pupil: it knows
 ///   no pupil of that ID in that class that the account may see; and
@@ -133,24 +174,39 @@ export '../models/lvs_time.dart' show lvsDayOf;
 ///   pupil's file with that placeholder (#190).
 /// - [SmartschoolLvsCategoryNotFoundError] (a [SmartschoolLvsError]):
 ///   [getNotes] got no category: the LVS knows no category of notes of that
-///   ID.
+///   ID; [addNote]: the LVS's categories list none of that ID.
 /// - [SmartschoolLvsRequestNotAllowedError] (a [SmartschoolLvsError]): the
 ///   service refused to send a request that is not one of its reads (a bug
 ///   of the library). Nothing was sent.
+/// - [SmartschoolAttachmentUploadError]: [addNote] or [editNote] could not
+///   upload the files of an attachment field (#263): Smartschool gave no
+///   upload directory, or did not take a file. The note was not written.
 /// - [SmartschoolLvsError] itself: the LVS answered with something the
 ///   service cannot use (another HTTP status than `200`, an HTML page,
 ///   invalid JSON, an unknown shape). Never an empty result.
 /// - [SmartschoolSessionExpiredError]: Smartschool did not accept the
-///   session, also after the client logged in again and retried once.
+///   session, also after the client logged in again and retried once; for
+///   the writes of [addNote], [editNote] and [deleteNote], at once: a write
+///   is never sent again.
 /// - Another [SmartschoolAuthenticationError]: logging in again failed.
 /// - [SmartschoolConnectionError]: Smartschool could not be reached.
 /// - [ArgumentError]: a blank search text, an ID that is not positive, a
 ///   school year that ends before it starts, or a page number, page size or
-///   cap that is not positive, before anything is sent.
+///   cap that is not positive, before anything is sent; for [addNote] and
+///   [editNote], a blank title, a value that does not fit the category's
+///   template, or a file that does not exist or has a name Smartschool does
+///   not allow (#263), before the note is sent and before any upload.
 class LvsService {
   final LvsWire _wire;
 
-  LvsService(SmartschoolClient client) : _wire = LvsWire(client);
+  /// Hands out the upload directories that a write sends for the
+  /// attachment fields of a note (#261), and uploads their files into them
+  /// (#263).
+  final SmartschoolUploader _uploader;
+
+  LvsService(SmartschoolClient client)
+    : _wire = LvsWire(client),
+      _uploader = SmartschoolUploader(client);
 
   // ---------------------------------------------------------------------------
   // Reads
@@ -401,6 +457,998 @@ class LvsService {
     for (final note in notes)
       if (period.includesNote(note)) note,
   ];
+
+  // ---------------------------------------------------------------------------
+  // Templates and write rights (#259)
+  // ---------------------------------------------------------------------------
+  //
+  // What the writes of a note (#260 to #263) check before they send, since
+  // the LVS itself does not (#258): the fields of a category's template and
+  // where the account may write. Both are the school's configuration, the
+  // same for every pupil: neither read names a pupil.
+
+  /// The template of note category [categoryId] (#259): the fields a note of
+  /// it holds, in the LVS's order, each with its type, label, options,
+  /// tooltip, mandatory flag and default ([LvsTemplateField]). Empty for a
+  /// category without fields: a top category whose notes go in its
+  /// sub-categories answered so (seen live).
+  ///
+  /// One request: the dispatcher's `lvs_cats/getCatParams` with `catID`,
+  /// answered with the action `renderCatParamsObject`, as the web client
+  /// asks for it when it opens the form of a new note. It reads no pupil.
+  ///
+  /// A category the LVS does not know comes back as an empty template too
+  /// (seen live for a made-up ID): the answer does not tell it from one
+  /// without fields. [getCategoryRights] lists the school's categories
+  /// ([LvsCategoryRights.category]). An answer of more than one template
+  /// (the dispatcher answers each command of a request apart) is a
+  /// [SmartschoolLvsError]: the service sends one, and cannot tell which is
+  /// the category's. An ID that is not positive is an [ArgumentError],
+  /// before anything is sent.
+  Future<LvsNoteTemplate> getNoteTemplate({required int categoryId}) async {
+    _checkId(categoryId, 'categoryId');
+    const read = LvsWire.noteTemplate;
+    final response = await _wire.dispatch(read, {'catID': '$categoryId'});
+    final contents = LvsWire.dispatcherContents(
+      response,
+      read,
+      answer: 'renderCatParamsObject',
+    );
+    if (contents.length != 1) {
+      throw LvsWire.unknownShape(read, 'more than one template');
+    }
+    return LvsTemplateAnswers.template(contents.single, categoryId: categoryId);
+  }
+
+  /// The school's note categories with the account's write rights (#259):
+  /// every category, deleted ones included, each with its parent, whether it
+  /// is a folder, hidden or deleted, and whether the account may write in it
+  /// and for which classes ([LvsCategoryRight]).
+  /// [LvsCategoryRights.canWrite] tells whether the account may write a note
+  /// in a category for a pupil of a class, as the web client decides it: the
+  /// category's write right, with the pupil's class among its classes; never
+  /// in a deleted category.
+  ///
+  /// One request: `POST /?module=LVS&file=jqDispatcher_settings&function=`
+  /// `getCategories`, with no fields, answered with JSON as text. It reads no
+  /// pupil.
+  Future<LvsCategoryRights> getCategoryRights() async {
+    const read = LvsWire.categoryRights;
+    final response = await _wire.post(
+      read.path as String,
+      query: read.fixedQuery,
+    );
+    return LvsTemplateAnswers.rights(LvsWire.json(response, read));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Writes of a note (#260, #261, #262)
+  // ---------------------------------------------------------------------------
+  //
+  // The LVS checks less than its web client (#258): it saved a note without
+  // a title, without its mandatory fields, and in a category without the
+  // write right. So the library checks them, with the two reads above,
+  // before it sends the write. The write goes out once, by the allowlist of
+  // writes (LvsWire.writes): for one pupil, assigned to no one.
+
+  /// Writes a new note in category [categoryId] of the file of pupil
+  /// [pupilId] in class [classId] (#260), titled [title], with [values] for
+  /// the fields of the category's template by their [LvsTemplateField.paramId],
+  /// on [day] (today when not given), confidential when [isConfidential].
+  /// Returns the note's ID as the LVS answered it ([LvsNoteRef]).
+  ///
+  /// ```dart
+  /// final template = await lvs.getNoteTemplate(categoryId: categoryId);
+  /// final ref = await lvs.addNote(
+  ///   pupilId: pupil.pupilId,
+  ///   classId: pupil.classId,
+  ///   categoryId: categoryId,
+  ///   title: 'Gesprek',
+  ///   values: {
+  ///     901: LvsFieldValue.text('...'),
+  ///     902: LvsFieldValue.richText('<p>...</p>'),
+  ///     903: LvsFieldValue.option(911), // a radio or a select
+  ///     904: LvsFieldValue.options([912, 913]), // check boxes
+  ///     905: LvsFieldValue.date(DateTime(2030, 10, 1)),
+  ///     906: LvsFieldValue.files(['C:/tmp/verslag.pdf']), // attachments
+  ///   },
+  /// );
+  /// ```
+  ///
+  /// **Checks first.** The LVS itself checks none of these (#258), so the
+  /// library does, and sends nothing when one fails:
+  /// - every ID is positive, and the [title] is not blank: the library
+  ///   always asks for a title, whether the school requires one or not (its
+  ///   setting is only in the LVS page, some 300 KB); an [ArgumentError],
+  ///   before any request;
+  /// - the account may write a note in the category for a pupil of the class
+  ///   ([getCategoryRights], [LvsCategoryRights.canWrite]): a
+  ///   [SmartschoolLvsNoWriteRightError] when not, a
+  ///   [SmartschoolLvsCategoryNotFoundError] when the LVS lists no category
+  ///   of that ID;
+  /// - every key of [values] is a field of the category's template
+  ///   ([getNoteTemplate]), each value fits its field's type (see
+  ///   [LvsFieldValue]), an option is one of its field's, a heading and a
+  ///   field of a type the library does not know get no value, every file
+  ///   exists and has a name Smartschool allows ([LvsFieldValue.files]:
+  ///   the name is checked before the upload), no attachments to keep
+  ///   ([LvsFieldValue.attachments]: a new note has none), and every
+  ///   mandatory field has a value (a text or a rich text that is not blank,
+  ///   at least one check box, at least one file): an [ArgumentError]. Its
+  ///   message names the field by its place in the template
+  ///   (`template.fields[2]`) and its type, and a file by its place in the
+  ///   value, never a value, a label, a file name or an ID.
+  ///
+  /// [classId] is the pupil's class, as [searchPupils] or [getPupilFile]
+  /// give it: the write right is checked for it. The library does not check
+  /// that the pupil is in it.
+  ///
+  /// **The fields.** A field left out of [values] is stored empty: the
+  /// library does not fill in the template's defaults, as the web client's
+  /// form does ([LvsTemplateField.defaultValue]). An attachment field left
+  /// out, or given no files, is left out of the write: the note has no
+  /// attachments there.
+  ///
+  /// **Attachments** (#263). After the checks and the two reads, and before
+  /// the write, the files of each attachment field ([LvsFieldValue.files])
+  /// are uploaded through Smartschool's upload step, as Intradesk and the
+  /// Lesfiches upload theirs: a new upload directory per field
+  /// (`GET /upload/api/v1/get-upload-directory`), each file into it
+  /// (`POST /Upload/Upload/Index`), and the directory as the field's value
+  /// in `variableData`, as the web client sends it (seen live, 2026-12-04).
+  /// An upload that fails stops the write: a
+  /// [SmartschoolAttachmentUploadError] that names the file by its place
+  /// (its `fileName`, `statusCode` and `serverMessage` carry the rest), and
+  /// nothing is saved; the files uploaded before it stay in a directory that
+  /// no note takes. The note reads back with the files as
+  /// [LvsNoteField.attachments], metadata only.
+  ///
+  /// **The day.** The note's day is the year, month and day of [day], as
+  /// `DateTime(2030, 10, 1)` gives them (its time and time zone are not
+  /// used), sent as noon of that day in Belgian time; today when `null`,
+  /// sent as the moment of the call. The LVS keeps the day of a new note
+  /// and sets its time to the moment it saves it (seen live, #260):
+  /// [LvsNote.date] reads back as that day, at that time. Whether a teacher
+  /// may date a note other than today is the school's setting, which the
+  /// web client follows and the LVS did not (it saved a past day for a full
+  /// admin account).
+  ///
+  /// **One write, once.** After the two reads, one request: the dispatcher's
+  /// `lvs_pupils/savePupilNotes`, as the web client saves a new note
+  /// (`groupID`, `fixedData` `{"title", "assignees": []}`, `variableData`
+  /// with the values by param ID, `itemID` `0`, `userID`, `catID`, `private`,
+  /// `filesToDelete` `{}`, `createDate`, `toolbarSide` `left`, `bulkEdit`
+  /// `1`, `bulkPupils` `[]`, `gotoAfterItemSave` `catitems`,
+  /// `refreshPupilNotes` `0`, `filesToCopy` `{}`, `referenceId` `undefined`,
+  /// as the web client sends it). The note is for that one pupil (no other
+  /// pupils get it) and assigned to no one (who would be notified). The
+  /// write goes out once: when Smartschool refuses the session for it, a
+  /// [SmartschoolSessionExpiredError], without logging in and sending it
+  /// again (a second note); the client's next request logs in first.
+  /// Whether the LVS notifies anyone of a new note (the pupil's followers,
+  /// the class's teachers) was not captured.
+  ///
+  /// **The answer.** The LVS answers with a short list of the notes it
+  /// wrote, one per pupil (`showStartPage`), from which the note's ID is
+  /// read. An answer without the note of that pupil in that category, with
+  /// more than one, or that does not confirm the save, is a
+  /// [SmartschoolLvsError]: the note may have been saved all the same, so
+  /// read the category ([getNotes]) before writing it again. A refusal of
+  /// the LVS (`403`, a redirect to the start page) is a
+  /// [SmartschoolLvsAccessDeniedError].
+  Future<LvsNoteRef> addNote({
+    required int pupilId,
+    required int classId,
+    required int categoryId,
+    required String title,
+    Map<int, LvsFieldValue> values = const {},
+    DateTime? day,
+    bool isConfidential = false,
+  }) async {
+    _checkId(pupilId, 'pupilId');
+    _checkId(classId, 'classId');
+    _checkId(categoryId, 'categoryId');
+    final noteTitle = title.trim();
+    if (noteTitle.isEmpty) {
+      throw ArgumentError('The title of a note must not be blank.', 'title');
+    }
+    final createDate = day == null
+        ? DateTime.now().millisecondsSinceEpoch ~/ 1000
+        : lvsUnixSecondsOfDay(day, hour: 12);
+    if (createDate <= 0) {
+      throw ArgumentError('The day must be after 1 January 1970.', 'day');
+    }
+
+    final rights = await getCategoryRights();
+    if (rights.category(categoryId) == null) {
+      throw SmartschoolLvsCategoryNotFoundError(
+        'The LVS lists no note category of that ID: no note was written.',
+        pupilId: pupilId,
+        classId: classId,
+        categoryId: categoryId,
+      );
+    }
+    if (!rights.canWrite(categoryId: categoryId, classId: classId)) {
+      throw SmartschoolLvsNoWriteRightError(
+        'The account may not write a note in that category for a pupil of '
+        'that class (the LVS lists no write right for it, or the category is '
+        'deleted). Nothing was sent.',
+        categoryId: categoryId,
+        classId: classId,
+      );
+    }
+    final template = await getNoteTemplate(categoryId: categoryId);
+    final noteData = _noteData(template, values);
+    final variableData = noteData.variableData;
+    await _upload(noteData.uploads, variableData, 'no note was written');
+
+    const write = LvsWire.saveNote;
+    final response = await _wire.dispatchWrite(write, {
+      'groupID': '$classId',
+      'fixedData': jsonEncode({'title': noteTitle, 'assignees': <Object>[]}),
+      'variableData': jsonEncode(variableData),
+      'itemID': '0',
+      'userID': '$pupilId',
+      'catID': '$categoryId',
+      'private': isConfidential ? '1' : '0',
+      'filesToDelete': '{}',
+      'createDate': '$createDate',
+      'toolbarSide': 'left',
+      'bulkEdit': '1',
+      'bulkPupils': '[]',
+      'gotoAfterItemSave': 'catitems',
+      'refreshPupilNotes': '0',
+      'filesToCopy': '{}',
+      // The web client's unset value, sent as text; what it is for was not
+      // found (#260).
+      'referenceId': 'undefined',
+    });
+    final content = LvsWire.dispatcherContent(
+      response,
+      write,
+      answer: 'showStartPage',
+    );
+    final noteId = LvsWriteAnswers.writtenNoteId(
+      content,
+      write,
+      pupilId: pupilId,
+      categoryId: categoryId,
+    );
+    return LvsNoteRef(
+      noteId: noteId,
+      pupilId: pupilId,
+      classId: classId,
+      categoryId: categoryId,
+    );
+  }
+
+  /// Changes note [note] of the file of pupil [pupilId] in class [classId]
+  /// (#261): its title to [title], the fields of [values] (by their
+  /// [LvsTemplateField.paramId], as [addNote] takes them), its date to
+  /// [date], its confidentiality to [isConfidential]; what is `null` or left
+  /// out of [values] stays as [note] holds it. Returns the note's **new** ID
+  /// ([LvsNoteRef.noteId]).
+  ///
+  /// ```dart
+  /// final notes = await lvs.getNotes(
+  ///   pupilId: pupil.pupilId,
+  ///   classId: pupil.classId,
+  ///   categoryId: categoryId,
+  /// );
+  /// final ref = await lvs.editNote(
+  ///   pupilId: pupil.pupilId,
+  ///   classId: pupil.classId,
+  ///   note: notes.first, // as getNotes read it: its values are kept
+  ///   title: 'Gesprek (aangevuld)', // null: unchanged
+  ///   values: {
+  ///     903: LvsFieldValue.option(914), // only the fields that change
+  ///     // Keep one attachment, add a file; the field's others are removed.
+  ///     906: LvsFieldValue.attachments(keep: [921], add: ['C:/tmp/b.pdf']),
+  ///   },
+  ///   date: DateTime(2030, 10, 1, 9, 30), // null: unchanged
+  /// );
+  /// // ref.noteId is the note's ID from now on.
+  /// ```
+  ///
+  /// **An edit replaces the whole note.** The LVS empties a field the edit
+  /// leaves out (seen live, #261), so the library sends every field of the
+  /// category's template, as the web client sends its whole form: the
+  /// values of [values], and [note]'s values for the others, as read (check
+  /// boxes read as `"<id>,<id>"` go out as `"<id>/<id>/"`, a date at its
+  /// moment as read). So give [note] as the LVS answered it last
+  /// ([getNotes], [getAllNotes]): a change made since by someone else is
+  /// undone by this edit. A field [note] holds nothing in stays empty.
+  ///
+  /// **Every edit gives the note a new ID** (seen live, #261): the answer
+  /// lists the note under a new ID, and the old one is no longer listed. An
+  /// edit by an older ID still changed the current note, but keep the ID
+  /// this returns.
+  ///
+  /// **Checks first**, and nothing is sent when one fails:
+  /// - every ID is positive, the title is not blank (the note's own when
+  ///   [title] is `null`: a note without a title needs one), and [date] is
+  ///   after 1970: an [ArgumentError], before any request;
+  /// - [note]'s own rights let the account edit it ([LvsNote.canEdit], its
+  ///   `edit` right, as the web client shows its edit button): a
+  ///   [SmartschoolLvsNoWriteRightError] when not, before any request;
+  /// - the account may write a note in [note]'s category for a pupil of the
+  ///   class, as for [addNote] ([getCategoryRights]): a
+  ///   [SmartschoolLvsNoWriteRightError], or a
+  ///   [SmartschoolLvsCategoryNotFoundError] when the LVS lists no such
+  ///   category;
+  /// - every value fits the category's template ([getNoteTemplate]) as for
+  ///   [addNote], and so does the note: every mandatory field holds a value
+  ///   after the edit, and no field of a type the library does not know
+  ///   holds one ([LvsNoteFieldType.unknown]: the library cannot send it
+  ///   back, and the edit would empty it), every attachment to keep is one
+  ///   of [note]'s in that field, and a mandatory attachment field keeps or
+  ///   gets a file. An [ArgumentError] that names the field by its place in
+  ///   the template, never a value.
+  ///
+  /// **Attachments** (#263). Every attachment field of the template gets a
+  /// new upload directory (`GET /upload/api/v1/get-upload-directory`, as the
+  /// web client's form has one), whatever [values] holds for it: an empty
+  /// value would drop the note's attachments (seen live, #261, #263), and is
+  /// never sent. The directory itself adds nothing: the note's attachments
+  /// stay, with their IDs (seen live). So, per attachment field:
+  /// - left out of [values]: the note's attachments are kept;
+  /// - [LvsFieldValue.attachments]: those of `keep` are kept, the files of
+  ///   `add` are uploaded into the directory (`POST /Upload/Upload/Index`,
+  ///   as for [addNote]), and the note's others of the field are removed:
+  ///   sent in `filesToDelete`, `{"<file id>": "<file name>"}` as the note
+  ///   holds them ([LvsAttachment.id], [LvsAttachment.name]), as the web
+  ///   client removes them (seen live);
+  /// - [LvsFieldValue.files]: the files replace the note's attachments of
+  ///   the field (none kept).
+  ///
+  /// `filesToCopy` is sent as `{}`: the web client sends the note's
+  /// attachments there, which made no difference to an edit (seen live); it
+  /// copies the attachments of a note to another one. The uploads go before
+  /// the edit lock and the edit: one that fails stops the edit, with a
+  /// [SmartschoolAttachmentUploadError], as for [addNote].
+  ///
+  /// **The date.** [date] sets the note's date **and time** exactly, unlike
+  /// [addNote]'s day: the moment of [date] (in any time zone), sent as its
+  /// Unix time. It changes the "created" date of the note's history too
+  /// (seen live). `null`: the note's [LvsNote.date], unchanged.
+  ///
+  /// **The edit lock.** Right before the edit, the library checks the
+  /// note's edit lock, as the web client does when it opens a note for
+  /// editing (`checkItemEditor`). When someone else edits the note, the
+  /// edit is refused with a [SmartschoolLvsNoteLockedError], unless [force]:
+  /// then the library takes the lock over first (`forceMeAsEditor`), as the
+  /// web client's "continue" does, and the other user's open form saves
+  /// over this edit later. The library does not release the lock: the web
+  /// client releases it (`deleteEditor`) only when its form closes without
+  /// saving, and the library always saves right after the check. Whether
+  /// the check takes the lock for the account was not captured; the own
+  /// account, from a second session too, never found itself as another
+  /// editor (seen live).
+  ///
+  /// **One write, once.** Then one request: the dispatcher's
+  /// `lvs_pupils/editPupilNotes`, with the params of [addNote]'s save (the
+  /// note's ID in `itemID`), for that one pupil, assigned to no one, with
+  /// `bulkEdit` `0` (the web client's `1`, "for every pupil" of a note
+  /// written for several, would change the other pupils' notes too) and
+  /// `refreshPupilNotes` `0`. It goes out once: when Smartschool refuses the
+  /// session for it, a [SmartschoolSessionExpiredError], without sending it
+  /// again. Whether the LVS notifies anyone of an edit was not captured.
+  ///
+  /// **The answer** is not [addNote]'s: the LVS answers an edit with the
+  /// notes of the note's category (`renderPupilNotes`, as [getNotes] reads
+  /// them; seen live, #261), where the edited note is listed under its new
+  /// ID. The library takes the note with the title sent (of several, the
+  /// one with the date sent). An answer without it, with more than one, or
+  /// in another shape, is a [SmartschoolLvsError]: the note may have been
+  /// changed all the same (under a new ID), so read the category
+  /// ([getNotes]) before trying again. The LVS lists the notes of a period
+  /// of its own: a note dated outside it may not be in the answer. A refusal
+  /// of the LVS (`403`, a redirect to the start page) is a
+  /// [SmartschoolLvsAccessDeniedError].
+  Future<LvsNoteRef> editNote({
+    required int pupilId,
+    required int classId,
+    required LvsNote note,
+    String? title,
+    Map<int, LvsFieldValue> values = const {},
+    DateTime? date,
+    bool? isConfidential,
+    bool force = false,
+  }) async {
+    _checkId(pupilId, 'pupilId');
+    _checkId(classId, 'classId');
+    _checkId(note.id, 'note.id');
+    _checkId(note.categoryId, 'note.categoryId');
+    final categoryId = note.categoryId;
+    if (title != null && title.trim().isEmpty) {
+      throw ArgumentError('The title of a note must not be blank.', 'title');
+    }
+    final noteTitle = (title ?? note.title).trim();
+    if (noteTitle.isEmpty) {
+      throw ArgumentError(
+        'The note has no title, and every note the library writes needs one: '
+            'give a title.',
+        'title',
+      );
+    }
+    final createDate = (date ?? note.date).millisecondsSinceEpoch ~/ 1000;
+    if (createDate <= 0) {
+      throw ArgumentError('The date must be after 1 January 1970.', 'date');
+    }
+    if (!note.canEdit) {
+      throw SmartschoolLvsNoWriteRightError(
+        "The note's rights do not let the account edit it (its edit right is "
+        'not above 0). Nothing was sent.',
+        categoryId: categoryId,
+        classId: classId,
+      );
+    }
+
+    final rights = await getCategoryRights();
+    if (rights.category(categoryId) == null) {
+      throw SmartschoolLvsCategoryNotFoundError(
+        "The LVS lists no note category of the note's: it was not edited.",
+        pupilId: pupilId,
+        classId: classId,
+        categoryId: categoryId,
+      );
+    }
+    if (!rights.canWrite(categoryId: categoryId, classId: classId)) {
+      throw SmartschoolLvsNoWriteRightError(
+        "The account may not write a note in the note's category for a "
+        'pupil of that class (the LVS lists no write right for it, or the '
+        'category is deleted). Nothing was sent.',
+        categoryId: categoryId,
+        classId: classId,
+      );
+    }
+    final template = await getNoteTemplate(categoryId: categoryId);
+    final noteData = _noteData(template, values, note: note);
+    final variableData = noteData.variableData;
+    // An empty value of an attachment field drops the note's attachments
+    // (seen live, #261): every one gets a new upload directory, empty when
+    // no file is added (#263).
+    await _upload(noteData.uploads, variableData, 'the note was not edited');
+
+    await _takeEditLock(note.id, force: force);
+    const write = LvsWire.editNote;
+    final response = await _wire.dispatchWrite(write, {
+      'groupID': '$classId',
+      'fixedData': jsonEncode({'title': noteTitle, 'assignees': <Object>[]}),
+      'variableData': jsonEncode(variableData),
+      'itemID': '${note.id}',
+      'userID': '$pupilId',
+      'catID': '$categoryId',
+      'private': (isConfidential ?? note.isConfidential) ? '1' : '0',
+      'filesToDelete': jsonEncode(noteData.filesToDelete),
+      'createDate': '$createDate',
+      'toolbarSide': 'left',
+      'bulkEdit': '0',
+      'bulkPupils': '[]',
+      'gotoAfterItemSave': 'catitems',
+      'refreshPupilNotes': '0',
+      'filesToCopy': '{}',
+      'referenceId': 'undefined',
+    });
+    // Not showStartPage, as for a new note: the notes of the category, as
+    // getNotes reads them (seen live, #261).
+    final content = LvsWire.dispatcherContent(
+      response,
+      write,
+      answer: 'renderPupilNotes',
+    );
+    final noteId = LvsWriteAnswers.editedNoteId(
+      LvsNoteAnswers.categoryNotes(
+        content,
+        pupilId: pupilId,
+        classId: classId,
+        categoryId: categoryId,
+        request: write,
+      ),
+      write,
+      previousId: note.id,
+      title: noteTitle,
+      date: createDate,
+    );
+    return LvsNoteRef(
+      noteId: noteId,
+      pupilId: pupilId,
+      classId: classId,
+      categoryId: categoryId,
+    );
+  }
+
+  /// Deletes note [note] of a pupil's file (#262). **Final**: the LVS has no
+  /// trash for notes, and the web client no restore (its "lost and found"
+  /// is the archive of a school year).
+  ///
+  /// ```dart
+  /// final notes = await lvs.getNotes(
+  ///   pupilId: pupil.pupilId,
+  ///   classId: pupil.classId,
+  ///   categoryId: categoryId,
+  /// );
+  /// final note = notes.first; // as the LVS answered it last
+  /// if (note.canDelete) await lvs.deleteNote(note: note);
+  /// ```
+  ///
+  /// **The note's current ID.** Every edit gives a note a new ID (#261), and
+  /// the LVS answers a delete by an older ID as done (`check` 1) but leaves
+  /// the note, under its current ID (seen live). So give [note] as the LVS
+  /// answered it last ([getNotes], [getAllNotes]); after an [editNote], read
+  /// the category again for the note under the ID that the edit returned
+  /// ([LvsNoteRef.noteId]). The answer confirms the command, not that the
+  /// note is gone: to be sure, read the category after the delete.
+  ///
+  /// **Checks first**, and nothing is sent when one fails:
+  /// - the note's IDs are positive: an [ArgumentError];
+  /// - [note]'s own rights let the account delete it ([LvsNote.canDelete],
+  ///   its `del` right, as the web client shows its delete button): a
+  ///   [SmartschoolLvsNoWriteRightError] (its `classId` `null`) when not.
+  ///
+  /// **One write, once.** Then one request: the dispatcher's
+  /// `lvs_items/delItem` with `itemID` (the note's ID), `itemType` `1` (a
+  /// pupil's note) and `catID` (its category), as the web client sends it
+  /// after its "are you sure". It goes out once: when Smartschool refuses
+  /// the session for it, a [SmartschoolSessionExpiredError], without
+  /// logging in and sending it again; the client's next request logs in
+  /// first. Whether the LVS notifies anyone of a delete was not captured.
+  ///
+  /// **The answer** (`updateDelItems`): `check` `1` for the note's ID. Any
+  /// other is a [SmartschoolLvsError]: the note may have been deleted all
+  /// the same, so read the category before trying again. The LVS answers a
+  /// note it does not know (one deleted already, a made-up ID) with the
+  /// text `geen toegang` ("no access"), as it answers a refusal: a
+  /// [SmartschoolLvsAccessDeniedError] either way (seen live; what it
+  /// answers a teacher without the `del` right was not captured), as is a
+  /// `403` or a redirect to the start page.
+  Future<void> deleteNote({required LvsNote note}) async {
+    _checkId(note.id, 'note.id');
+    _checkId(note.categoryId, 'note.categoryId');
+    if (!note.canDelete) {
+      throw SmartschoolLvsNoWriteRightError(
+        "The note's rights do not let the account delete it (its del right "
+        'is not above 0). Nothing was sent.',
+        categoryId: note.categoryId,
+        classId: null,
+      );
+    }
+
+    const write = LvsWire.deleteNote;
+    final response = await _wire.dispatchWrite(write, {
+      'itemID': '${note.id}',
+      'itemType': '1',
+      'catID': '${note.categoryId}',
+    });
+    final answers = LvsWire.dispatcherContents(
+      response,
+      write,
+      answer: 'updateDelItems',
+    );
+    if (answers.length != 1) {
+      throw LvsWire.unknownShape(write, 'more than one updateDelItems');
+    }
+    LvsWriteAnswers.deletedNote(answers.single, write, noteId: note.id);
+  }
+
+  /// Checks the edit lock of note [noteId] before an edit (#261), as the
+  /// web client does when it opens a note for editing: throws a
+  /// [SmartschoolLvsNoteLockedError] when someone else edits it, unless
+  /// [force], which takes the lock over, as the web client's "continue"
+  /// does. Each request is a write ([LvsWire.writes]), sent once.
+  Future<void> _takeEditLock(int noteId, {required bool force}) async {
+    const check = LvsWire.noteEditorCheck;
+    final form = {'itemID': '$noteId'};
+    final answer = await _wire.sendWrite(
+      check.path as String,
+      query: check.fixedQuery,
+      form: form,
+    );
+    if (!LvsWriteAnswers.editorExists(LvsWire.json(answer, check), check)) {
+      return;
+    }
+    if (!force) {
+      throw SmartschoolLvsNoteLockedError(
+        'Someone else edits the note in the LVS (its edit lock): the edit was '
+        'not sent. Read the note again later, or pass force: true to take '
+        'the lock over.',
+        noteId: noteId,
+        statusCode: answer.statusCode,
+      );
+    }
+    const take = LvsWire.noteEditorForce;
+    LvsWire.accepted(
+      await _wire.sendWrite(
+        take.path as String,
+        query: take.fixedQuery,
+        form: form,
+      ),
+      take,
+    );
+  }
+
+  /// What a write of a note sends for its fields, after the checks: the
+  /// `variableData` of a new note of [template] with [values] (#260), or of
+  /// an edit of [note] (#261), with the value of each field as the LVS takes
+  /// it, by its param ID, in the template's order; the attachment fields to
+  /// upload files for (#263), whose value is `""` here until [_upload] puts
+  /// their upload directory in; and, for an edit, the note's attachments to
+  /// remove (`filesToDelete`, `{"<file id>": "<file name>"}`).
+  ///
+  /// For a new note, the fields without a value are left out (the LVS
+  /// stores them empty), an attachment field without files too. For an
+  /// edit, which replaces the whole note, a field without a value keeps the
+  /// note's ([_keptValue]); every attachment field gets an upload directory
+  /// (an empty value would drop the attachments), which keeps the note's
+  /// attachments but those removed ([_attachmentFiles]).
+  ///
+  /// Throws an [ArgumentError] for [values] that do not fit [template], or a
+  /// [note] whose values cannot be sent back (see [addNote], [editNote]).
+  /// Its message names a field by its place in the template and its type,
+  /// and a file by its place in the value, never a value, a label, a file
+  /// name or an ID.
+  static ({
+    Map<String, String> variableData,
+    List<_Upload> uploads,
+    Map<String, String> filesToDelete,
+  })
+  _noteData(
+    LvsNoteTemplate template,
+    Map<int, LvsFieldValue> values, {
+    LvsNote? note,
+  }) {
+    final fields = template.fields;
+    final known = {for (final field in fields) field.paramId};
+    if (!values.keys.every(known.contains)) {
+      throw ArgumentError(
+        "values holds a param ID that is not a field of the category's "
+            'template.',
+        'values',
+      );
+    }
+    final data = <String, String>{};
+    final uploads = <_Upload>[];
+    final filesToDelete = <String, String>{};
+    for (final (i, field) in fields.indexed) {
+      final where = 'template.fields[$i] (type ${field.type.name})';
+      final value = values[field.paramId];
+      if (field.type == LvsNoteFieldType.attachment) {
+        final files = _attachmentFiles(
+          field,
+          value,
+          note,
+          where,
+          filesToDelete,
+        );
+        if (files != null) {
+          // The upload directory, which _upload asks for.
+          data['${field.paramId}'] = '';
+          uploads.add((
+            paramId: '${field.paramId}',
+            where: where,
+            files: files,
+          ));
+        }
+        continue;
+      }
+      if (value == null && note != null) {
+        final kept = _keptValue(field, note, where);
+        if (kept != null) data['${field.paramId}'] = kept;
+        continue;
+      }
+      if (value == null) {
+        if (field.isMandatory && field.type != LvsNoteFieldType.heading) {
+          throw ArgumentError(
+            '$where is mandatory and has no value.',
+            'values',
+          );
+        }
+        continue;
+      }
+      switch (field.type) {
+        case LvsNoteFieldType.heading:
+          throw ArgumentError(
+            '$where is a heading: it takes no value.',
+            'values',
+          );
+        case LvsNoteFieldType.unknown:
+          throw ArgumentError(
+            '$where is of a type the library does not know: it takes no '
+                'value.',
+            'values',
+          );
+        // An attachment field was taken above (_attachmentFiles).
+        case LvsNoteFieldType.attachment ||
+            LvsNoteFieldType.text ||
+            LvsNoteFieldType.richText ||
+            LvsNoteFieldType.radio ||
+            LvsNoteFieldType.checkbox ||
+            LvsNoteFieldType.select ||
+            LvsNoteFieldType.date:
+          break;
+      }
+      final parts = _partsFor(field, value, where);
+      final options = {for (final option in field.options) option.id};
+      if (!parts.optionIds.every(options.contains)) {
+        throw ArgumentError(
+          'values holds an option for $where that is not one of its options.',
+          'values',
+        );
+      }
+      if (field.isMandatory && _isBlank(parts.text, parts.optionIds, field)) {
+        throw ArgumentError(
+          '$where is mandatory and its value is blank.',
+          'values',
+        );
+      }
+      data['${field.paramId}'] = parts.wire;
+    }
+    return (variableData: data, uploads: uploads, filesToDelete: filesToDelete);
+  }
+
+  /// The parts of [value] ([lvsFieldValueParts]), when it is for [field]'s
+  /// type; an [ArgumentError] when not. [where] names the field.
+  static ({
+    String kind,
+    Set<LvsNoteFieldType> types,
+    String wire,
+    String? text,
+    List<int> optionIds,
+    List<int> keep,
+    List<String> files,
+  })
+  _partsFor(LvsTemplateField field, LvsFieldValue value, String where) {
+    final parts = lvsFieldValueParts(value);
+    if (!parts.types.contains(field.type)) {
+      throw ArgumentError(
+        '$where does not take an LvsFieldValue.${parts.kind}.',
+        'values',
+      );
+    }
+    return parts;
+  }
+
+  /// The files to upload into the upload directory of [field], an
+  /// attachment field, for [value] (#263), or `null` when the write leaves
+  /// the field out: on a new note ([note] `null`), when it gets no files.
+  /// On an edit of [note], every attachment field gets a directory, so the
+  /// list is empty when nothing is added; the note's attachments of the
+  /// field that [value] does not keep go into [filesToDelete], by their ID
+  /// and with their name, as the web client removes them (#263, seen live).
+  /// Left out of the values ([value] `null`), the field keeps the note's
+  /// attachments. [where] names the field for messages.
+  ///
+  /// Throws an [ArgumentError], whose message names no value and no file
+  /// name, for a value of another kind, attachments to keep on a new note or
+  /// that are not the note's in that field, a file that does not exist, has
+  /// a name Smartschool does not allow ([SmartschoolUploader.isAllowedName],
+  /// checked before the upload) or the name of another file of the field,
+  /// and a mandatory field that would hold no file after the write.
+  static List<String>? _attachmentFiles(
+    LvsTemplateField field,
+    LvsFieldValue? value,
+    LvsNote? note,
+    String where,
+    Map<String, String> filesToDelete,
+  ) {
+    final own = note == null
+        ? const <LvsAttachment>[]
+        : note.fields
+                  .where((f) => f.paramId == field.paramId)
+                  .firstOrNull
+                  ?.attachments ??
+              const <LvsAttachment>[];
+    if (value == null) {
+      if (field.isMandatory && own.isEmpty) {
+        throw ArgumentError(
+          note == null
+              ? '$where is mandatory and has no value: give files '
+                    '(LvsFieldValue.files).'
+              : '$where is mandatory and the note has no attachments there: '
+                    'give files (LvsFieldValue.files).',
+          'values',
+        );
+      }
+      // A new note: no attachments there. An edit: the note's own, kept by
+      // a new, empty upload directory.
+      return note == null ? null : const [];
+    }
+    final parts = _partsFor(field, value, where);
+    if (note == null && parts.keep.isNotEmpty) {
+      throw ArgumentError(
+        '$where: a new note has no attachments to keep (keep is not empty).',
+        'values',
+      );
+    }
+    final ownIds = {for (final attachment in own) attachment.id};
+    if (!parts.keep.every(ownIds.contains)) {
+      throw ArgumentError(
+        "values holds an attachment to keep for $where that is not one of the "
+            "note's attachments there.",
+        'values',
+      );
+    }
+    _checkFiles(parts.files, where);
+    if (field.isMandatory && parts.keep.isEmpty && parts.files.isEmpty) {
+      throw ArgumentError(
+        '$where is mandatory and its value holds no file.',
+        'values',
+      );
+    }
+    for (final attachment in own) {
+      if (!parts.keep.contains(attachment.id)) {
+        filesToDelete['${attachment.id}'] = attachment.name;
+      }
+    }
+    if (note == null && parts.files.isEmpty) return null;
+    return parts.files;
+  }
+
+  /// Checks the files at [paths], of the field [where], before anything is
+  /// uploaded (#263): each exists, has a name Smartschool allows
+  /// ([SmartschoolUploader.isAllowedName], the name it is uploaded under:
+  /// the last segment of its path), and a name no other of [paths] has (one
+  /// upload directory takes them). An [ArgumentError] that names a file by
+  /// its place, never its path or name.
+  static void _checkFiles(List<String> paths, String where) {
+    final names = <String>{};
+    for (final (i, path) in paths.indexed) {
+      final what = 'File $i of the value for $where';
+      final file = File(path);
+      if (path.trim().isEmpty) {
+        throw ArgumentError('$what names no file.', 'values');
+      }
+      // The name it is uploaded under, as SmartschoolUploader.uploadFile
+      // takes it. A path that is no file URI (on Windows, one with a
+      // character Windows does not allow) is refused with an error that
+      // quotes it: not passed on.
+      final String name;
+      try {
+        name = file.uri.pathSegments.lastOrNull ?? '';
+      } on ArgumentError {
+        throw ArgumentError(
+          '$what is not a path the library can upload a file from (a '
+              'character the system does not allow in a file name?).',
+          'values',
+        );
+      }
+      if (name.trim().isEmpty || !SmartschoolUploader.isAllowedName(name)) {
+        throw ArgumentError(
+          '$what has a name Smartschool does not allow: no / : * ? " \\ < > '
+              '|, and no dot at its start or end.',
+          'values',
+        );
+      }
+      if (!file.existsSync()) {
+        throw ArgumentError('$what names no file.', 'values');
+      }
+      if (!names.add(name)) {
+        throw ArgumentError(
+          '$what has the name of an earlier file of the value: upload files '
+              'with the same name in separate fields or writes.',
+          'values',
+        );
+      }
+    }
+  }
+
+  /// Uploads the files of [uploads] (#263), each attachment field's into a
+  /// new upload directory of its own, which goes into [variableData] as the
+  /// field's value; an attachment field without files gets an empty one.
+  /// [notWritten] says, in an error, what became of the write: none was
+  /// sent.
+  ///
+  /// Throws a [SmartschoolAttachmentUploadError] when Smartschool gives no
+  /// directory or does not take a file: for a file, one whose message names
+  /// it by its place in the field, never by its name (rule 6 of
+  /// `doc/lvs-privacy.md`: a file name can name a pupil); its
+  /// [SmartschoolAttachmentUploadError.fileName], `statusCode` and
+  /// `serverMessage` are those of the uploader's.
+  Future<void> _upload(
+    List<_Upload> uploads,
+    Map<String, String> variableData,
+    String notWritten,
+  ) async {
+    for (final upload in uploads) {
+      final directory = await _uploader.newDirectory();
+      for (final (i, path) in upload.files.indexed) {
+        try {
+          await _uploader.uploadFile(directory, path);
+        } on SmartschoolAttachmentUploadError catch (e) {
+          final status = e.statusCode == null ? '' : ' (HTTP ${e.statusCode})';
+          throw SmartschoolAttachmentUploadError(
+            'Smartschool did not take file $i of the value for '
+            '${upload.where}$status: $notWritten.',
+            fileName: e.fileName,
+            statusCode: e.statusCode,
+            serverMessage: e.serverMessage,
+          );
+        }
+      }
+      variableData[upload.paramId] = directory;
+    }
+  }
+
+  /// The value of [field] that an edit of [note] sends when it is given no
+  /// new one (#261): the note's value as read, as `variableData` takes it
+  /// back ([lvsWireValueOfField]: check boxes read as `"<id>,<id>"` go out
+  /// as `"<id>/<id>/"`); `null` for a field to leave out (a heading, a field
+  /// the note holds nothing in). An attachment field is not kept this way
+  /// ([_attachmentFiles]). [where] names the field for messages.
+  ///
+  /// Throws an [ArgumentError] when the note cannot be sent back as read: a
+  /// mandatory field it holds nothing in, a field of a type the library does
+  /// not know that holds a value (the edit would empty it), a field the note
+  /// holds as another type than its template. Its message names no value.
+  static String? _keptValue(
+    LvsTemplateField field,
+    LvsNote note,
+    String where,
+  ) {
+    final current = note.fields
+        .where((f) => f.paramId == field.paramId)
+        .firstOrNull;
+    switch (field.type) {
+      // An attachment field is kept by an upload directory
+      // (_attachmentFiles).
+      case LvsNoteFieldType.heading || LvsNoteFieldType.attachment:
+        return null;
+      case LvsNoteFieldType.unknown:
+        if (current != null && current.rawValue.trim().isNotEmpty) {
+          throw ArgumentError(
+            '$where holds a value of a type the library does not know: an '
+                'edit would empty it.',
+            'note',
+          );
+        }
+        return null;
+      case LvsNoteFieldType.text ||
+          LvsNoteFieldType.richText ||
+          LvsNoteFieldType.radio ||
+          LvsNoteFieldType.checkbox ||
+          LvsNoteFieldType.select ||
+          LvsNoteFieldType.date:
+        break;
+    }
+    if (current != null && current.type != field.type) {
+      throw ArgumentError(
+        '$where: the note holds it as another type than its template; give '
+            'it a value.',
+        'note',
+      );
+    }
+    final wire = current == null ? null : lvsWireValueOfField(current);
+    if (field.isMandatory &&
+        (wire == null ||
+            _isBlank(
+              current?.html ?? current?.rawValue,
+              current?.optionIds ?? const [],
+              field,
+            ))) {
+      throw ArgumentError(
+        '$where is mandatory and the note holds no value there: give one.',
+        'values',
+      );
+    }
+    return wire;
+  }
+
+  /// Whether the value of [field], with [text] (of a text or a rich text)
+  /// and [optionIds] (of check boxes), holds nothing, as a mandatory field
+  /// may not: a blank text, a rich text without text or a picture, no check
+  /// box ticked. An option and a date always hold something.
+  static bool _isBlank(
+    String? text,
+    List<int> optionIds,
+    LvsTemplateField field,
+  ) => switch (field.type) {
+    LvsNoteFieldType.text => (text ?? '').trim().isEmpty,
+    LvsNoteFieldType.richText =>
+      LvsWire.plainText(text ?? '').isEmpty &&
+          !(text ?? '').toLowerCase().contains('<img'),
+    LvsNoteFieldType.checkbox => optionIds.isEmpty,
+    _ => false,
+  };
 
   // ---------------------------------------------------------------------------
   // Results (#162)
@@ -1189,3 +2237,9 @@ class LvsService {
     );
   }
 }
+
+/// An attachment field of a write of a note (#263): its param ID, as
+/// `variableData` keys it; where it is in the template, for messages; and
+/// the paths of the files to upload into its upload directory (none: an
+/// empty directory, which keeps an edited note's attachments).
+typedef _Upload = ({String paramId, String where, List<String> files});

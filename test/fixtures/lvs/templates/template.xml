@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-written for #259 (doc/lvs-privacy.md), in the shape the research of
+  #259 wrote down: the answer of the XML dispatcher to lvs_cats/getCatParams
+  with catID, the action renderCatParamsObject. A field of every type (1
+  text, 2 rich text, 3 radio, 4 checkbox, 5 select, 6 attachment, 7 date,
+  8 heading) and one of a type the library does not know (9); options for
+  the choices, a mandatory field, a tooltip, a heading's level and a date's
+  "current" as defaults, and a randomDir for every field.
+-->
+<server>
+  <response>
+    <status>ok</status>
+    <actions>
+      <action>
+        <subsystem>lvs_cat</subsystem>
+        <command>renderCatParamsObject</command>
+        <data>
+          <params>
+            <param>
+              <paramID>900601</paramID>
+              <name>Testveld</name>
+              <type>8</type>
+              <default>2</default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900601</randomDir>
+              <tooltip></tooltip>
+              <mandatory>0</mandatory>
+            </param>
+            <param>
+              <paramID>900602</paramID>
+              <name>Testveld</name>
+              <type>1</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900602</randomDir>
+              <tooltip>Testuitleg bij het veld.</tooltip>
+              <mandatory>0</mandatory>
+            </param>
+            <param>
+              <paramID>900603</paramID>
+              <name>Testveld</name>
+              <type>2</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900603</randomDir>
+              <tooltip></tooltip>
+              <mandatory>1</mandatory>
+            </param>
+            <param>
+              <paramID>900604</paramID>
+              <name>Testveld</name>
+              <type>3</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900604</randomDir>
+              <tooltip></tooltip>
+              <mandatory>0</mandatory>
+              <options>
+                <option><optionID>900611</optionID><value>Testoptie</value></option>
+                <option><optionID>900612</optionID><value>Testoptie 2</value></option>
+              </options>
+            </param>
+            <param>
+              <paramID>900605</paramID>
+              <name>Testveld</name>
+              <type>4</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900605</randomDir>
+              <tooltip></tooltip>
+              <mandatory>0</mandatory>
+              <options>
+                <option><optionID>900613</optionID><value>Testoptie</value></option>
+                <option><optionID>900614</optionID><value>Testoptie 2</value></option>
+              </options>
+            </param>
+            <param>
+              <paramID>900606</paramID>
+              <name>Testveld</name>
+              <type>5</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900606</randomDir>
+              <tooltip></tooltip>
+              <mandatory>1</mandatory>
+              <options>
+                <option><optionID>900615</optionID><value>Testoptie</value></option>
+              </options>
+            </param>
+            <param>
+              <paramID>900607</paramID>
+              <name>Testveld</name>
+              <type>6</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900607</randomDir>
+              <tooltip></tooltip>
+              <mandatory>0</mandatory>
+            </param>
+            <param>
+              <paramID>900608</paramID>
+              <name>Testveld</name>
+              <type>7</type>
+              <default>current</default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900608</randomDir>
+              <tooltip></tooltip>
+              <mandatory>0</mandatory>
+            </param>
+            <param>
+              <paramID>900609</paramID>
+              <name>Testveld</name>
+              <type>9</type>
+              <default></default>
+              <randomDir>zzzzzzzzzzzzzzzzzzz900609</randomDir>
+              <tooltip></tooltip>
+              <mandatory>0</mandatory>
+            </param>
+          </params>
+        </data>
+      </action>
+    </actions>
+  </response>
+</server>

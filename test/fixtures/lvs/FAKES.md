@@ -74,6 +74,9 @@ school), it goes here too.
 - `Testcode 2` — a second absence code of a pupil's absences (#164)
 - `Testvak 2` — a second course of a pupil's results, a part of `Testvak` (smartschool-mcp#155)
 - `Testknoop` — a node of the root of the LVS's class tree that is not a class (#184)
+- `Testveld` — a field of a note category's template, its label (#259)
+- `Testoptie` — an option of a field of a template (#259)
+- `Testoptie 2` — a second option of a field of a template (#259)
 
 ## The rest, in short
 

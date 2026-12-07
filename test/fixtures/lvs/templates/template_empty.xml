@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-written for #259: renderCatParamsObject for a category without
+  fields, as seen live for a top category with sub-categories; written
+  without white space between the elements.
+-->
+<server><response><status>ok</status><actions><action><subsystem>lvs_cat</subsystem><command>renderCatParamsObject</command><data><params /></data></action></actions></response></server>

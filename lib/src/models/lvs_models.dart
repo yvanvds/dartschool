@@ -597,6 +597,13 @@ class LvsNote {
   /// The fields of the note, in the LVS's order.
   final List<LvsNoteField> fields;
 
+  /// What the account may do with the note, as the LVS gives it (`rights`,
+  /// #261): by the web client's names (`edit`, `del`, `print`, `duplicate`,
+  /// `follow`, `unfollow`), a number each: above `0` allowed, `0` not
+  /// allowed, `-1` not shown. Empty when the answer gives none it can read:
+  /// then [canEdit] and [canDelete] are `false`.
+  final Map<String, int> rights;
+
   const LvsNote({
     required this.id,
     required this.categoryId,
@@ -609,7 +616,18 @@ class LvsNote {
     required this.viewed,
     required this.schoolYear,
     required this.fields,
+    this.rights = const {},
   });
+
+  /// Whether the LVS lets the account edit the note (its `edit` right above
+  /// `0`), as the web client shows its edit button (#261).
+  /// `LvsService.editNote` refuses an edit without it.
+  bool get canEdit => (rights['edit'] ?? 0) > 0;
+
+  /// Whether the LVS lets the account delete the note (its `del` right above
+  /// `0`), as the web client shows its delete button (#261).
+  /// `LvsService.deleteNote` refuses a delete without it (#262).
+  bool get canDelete => (rights['del'] ?? 0) > 0;
 
   /// Shows the count of fields only: the values are a pupil's.
   @override

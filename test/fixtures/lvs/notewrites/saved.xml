@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-written for #258 (doc/lvs-privacy.md), in the shape the research of
+  #260 wrote down: the short answer of the XML dispatcher to a save of a new
+  note (lvs_pupils/savePupilNotes, bulkEdit 1) with refreshPupilNotes 0,
+  the action showStartPage. (An edit, lvs_pupils/editPupilNotes with
+  bulkEdit 0, is answered with renderPupilNotes instead, #261: see
+  notes/category_edit.xml.) One pupilnote per
+  pupil written, with the note in its notes: its children by position, as in
+  a renderPupilNotes answer (#161), its fields node empty, isNew 1. The
+  guard tests of the live suite give it the ID and the title of the run's
+  note.
+-->
+<server>
+  <response>
+    <status>ok</status>
+    <actions>
+      <action>
+        <subsystem>lvs_views</subsystem>
+        <command>showStartPage</command>
+        <data>
+          <content>
+            <check>1</check>
+            <pupilnotes>
+              <pupilnote>
+                <sfID>900901</sfID>
+                <userID>900001</userID>
+                <userName><![CDATA[Janssens Jan]]></userName>
+                <groupName><![CDATA[1A]]></groupName>
+                <notes>
+                  <note>
+                    <itemID>900321</itemID>
+                    <groupID>900101</groupID>
+                    <pupilID>900001</pupilID>
+                    <catID>900401</catID>
+                    <title><![CDATA[dartschool test Testnotitie.]]></title>
+                    <date>1917072000</date>
+                    <author><![CDATA[Peeters Piet]]></author>
+                    <rights><![CDATA[{"print":1,"duplicate":1,"edit":1,"del":1,"follow":1,"unfollow":-1}]]></rights>
+                    <assigned>0</assigned>
+                    <assignees><![CDATA[[]]]></assignees>
+                    <history/>
+                    <params/>
+                    <viewed>0</viewed>
+                    <privateFile>0</privateFile>
+                    <studierichting><![CDATA[Testrichting]]></studierichting>
+                    <itemGroupID>900101</itemGroupID>
+                    <authorSex>m</authorSex>
+                    <bulkID>0</bulkID>
+                    <schoolyear>2030-2031</schoolyear>
+                    <isNew>1</isNew>
+                    <originalCreate>0</originalCreate>
+                    <catName><![CDATA[Testcategorie]]></catName>
+                    <authorReverse><![CDATA[Piet Peeters]]></authorReverse>
+                  </note>
+                </notes>
+                <showNoteSchoolyears>0</showNoteSchoolyears>
+                <sex>m</sex>
+              </pupilnote>
+            </pupilnotes>
+            <classnotes/>
+            <source>bulksave</source>
+          </content>
+        </data>
+      </action>
+    </actions>
+  </response>
+</server>

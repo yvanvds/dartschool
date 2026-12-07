@@ -20,6 +20,20 @@ DateTime brusselsWallTime(DateTime instant) {
   return utc.add(Duration(hours: summer ? 2 : 1));
 }
 
+/// The UTC moment of [hour] o'clock on [year]-[month]-[day] in Belgian time
+/// (#260): the inverse of [brusselsWallTime]. For an hour that the change to
+/// summer time skips (02:00 on the last Sunday of March), that hour in
+/// winter time (03:00 summer time); the writes of a note use midnight and
+/// noon, which every day has.
+DateTime brusselsTimeToUtc(int year, int month, int day, int hour) {
+  final wall = DateTime.utc(year, month, day, hour);
+  for (final offset in const [1, 2]) {
+    final utc = wall.subtract(Duration(hours: offset));
+    if (brusselsWallTime(utc) == wall) return utc;
+  }
+  return wall.subtract(const Duration(hours: 1));
+}
+
 /// 01:00 UTC on the last Sunday of [month] of [year].
 DateTime _lastSundayAtOneUtc(int year, int month) {
   final lastDay = DateTime.utc(year, month + 1, 0);

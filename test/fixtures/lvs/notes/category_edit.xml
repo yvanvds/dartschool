@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hand-written for #261 (doc/lvs-privacy.md), in the shape of
+  category.xml (#161): the answer to lvs_cats/getUserCatItems, the action
+  renderPupilNotes, for category 900411. One note, 900321, whose fields are
+  those of templates/template.xml (#259), each holding a value as the LVS
+  stores it: a text with spaces around it, a rich text, a radio, check boxes
+  ("<id>,<id>"), a select, an attachment, a date at a moment that is not
+  the start of a day, a heading and an empty field of a type the library
+  does not know. Its rights let the account edit and delete it. The tests
+  of editNote read it and edit it.
+-->
+<server>
+  <response>
+    <status>ok</status>
+    <actions>
+      <action>
+        <subsystem>lvs_pupil</subsystem>
+        <command>renderPupilNotes</command>
+        <data>
+          <content>
+            <hasData>1</hasData>
+            <buttons/>
+            <updateToolbar>1</updateToolbar>
+            <pupilID>900001</pupilID>
+            <catID>900411</catID>
+            <catInfo><![CDATA[{"catID":"900411","parentID":"0","name":"Testcategorie","catType":"1","catRole":"pupil","gFilter":1,"following":false}]]></catInfo>
+            <hideWindow>0</hideWindow>
+            <catFilter><![CDATA[{"start":"2030-09-01","end":"2031-08-31"}]]></catFilter>
+            <pupilInfo><![CDATA[{"pupilID":900001,"name":"Janssens Jan","class":"1A","classDesc":"Testrichting","classID":900101,"teachers":{"900201":"Peeters Piet"},"userIsPupil":false}]]></pupilInfo>
+            <viewType>form</viewType>
+            <items>
+              <item>
+                <itemID>900321</itemID>
+                <groupID>900101</groupID>
+                <pupilID>900001</pupilID>
+                <catID>900411</catID>
+                <title><![CDATA[Testnotitie over de les.]]></title>
+                <date>1917073800</date>
+                <author><![CDATA[Peeters Piet]]></author>
+                <rights><![CDATA[{"edit":1,"print":1,"duplicate":1,"follow":1,"unfollow":-1,"del":1}]]></rights>
+                <assigned>0</assigned>
+                <assignees><![CDATA[[]]]></assignees>
+                <history/>
+                <params>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900601</paramID>
+                    <type>8</type>
+                    <val></val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue>2</optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>1</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900602</paramID>
+                    <type>1</type>
+                    <val><![CDATA[ Testtekst over het gedrag. ]]></val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>2</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900603</paramID>
+                    <type>2</type>
+                    <val><![CDATA[<p>Testverslag met <b>nadruk</b>.</p>]]></val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>3</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900604</paramID>
+                    <type>3</type>
+                    <val>900612</val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue><![CDATA[Testoptie 2]]></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>4</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900605</paramID>
+                    <type>4</type>
+                    <val>900613,900614</val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue><![CDATA[Testoptie, Testoptie 2]]></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>5</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900606</paramID>
+                    <type>5</type>
+                    <val>900615</val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue><![CDATA[Testoptie]]></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>6</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900607</paramID>
+                    <type>6</type>
+                    <val></val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue><![CDATA[{"900801":{"fileName":"testverslag.pdf","fileMime":"application/pdf","fileHash":""}}]]></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>7</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900608</paramID>
+                    <type>7</type>
+                    <val>1917080130</val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>8</sortorder>
+                  </param>
+                  <param>
+                    <itemID>900321</itemID>
+                    <paramID>900609</paramID>
+                    <type>9</type>
+                    <val></val>
+                    <title><![CDATA[Testveld]]></title>
+                    <optionValue></optionValue>
+                    <itemType>1</itemType>
+                    <sortorder>9</sortorder>
+                  </param>
+                </params>
+                <viewed>1</viewed>
+                <privateFile>1</privateFile>
+                <studierichting><![CDATA[Testrichting]]></studierichting>
+                <itemGroupID>900101</itemGroupID>
+                <authorSex>m</authorSex>
+                <bulkID>0</bulkID>
+                <schoolyear>2030-2031</schoolyear>
+                <isNew>0</isNew>
+                <originalCreate>0</originalCreate>
+                <catName><![CDATA[Testcategorie]]></catName>
+                <authorReverse><![CDATA[Piet Peeters]]></authorReverse>
+              </item>
+            </items>
+            <catsInfo><![CDATA[{"900411":{"catID":900411,"name":"Testcategorie"}}]]></catsInfo>
+            <catOrder><![CDATA[[900411]]]></catOrder>
+            <catViews><![CDATA[{"900411":"form"}]]></catViews>
+          </content>
+        </data>
+      </action>
+    </actions>
+  </response>
+</server>

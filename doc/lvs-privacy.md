@@ -63,8 +63,8 @@ found.
    to read comes from an environment variable, never from the code. The live
    suite's wire guard (`test/live/support/live_wire_guard.dart`) lets the
    LVS's POST reads out by an allowlist (path, and the dispatcher's
-   subsystem and action or function), and never a write (it already sends
-   no `PUT`).
+   subsystem and action or function), and a write only as
+   [Writes](#writes) says (it already sends no `PUT`).
 5. **Examples** in `example/` for the LVS print shapes and counts by
    default. Printing values needs an explicit flag (`--show-values`), and
    the example says why: what it prints is about a pupil, and terminal
@@ -73,6 +73,56 @@ found.
    their `message` (an app logs messages); a `cause` or a separate field
    can, so that an app decides. Models do not print their values in
    `toString()`.
+
+## Writes
+
+The library writes the notes of a pupil's file (#258: add, edit and delete,
+#260 to #263). A write changes a pupil's file, a deleted note cannot be
+restored, and the LVS checks less than its web client (no write right, no
+mandatory field, no required title: it saved all three for a full admin
+account, 2026-12-04). So on top of the rules above:
+
+- **Live writes go to a test pupil only**: a test account the developer
+  points out, never a real pupil. Two environment variables name it, never
+  the code: `DARTSCHOOL_LVS_WRITE_PUPIL`, part of its name (the text of a
+  pupil search, as `DARTSCHOOL_LVS_PUPIL` names the pupil to read), and
+  `DARTSCHOOL_LVS_WRITE_CLASS`, the ID of its class
+  (`test/live/support/lvs_write_pupil.dart`). The write tests skip without
+  them.
+- The wire guard lets a write out only for the pupil that a search for that
+  text, through the guard, answered as its one and only pupil, in that
+  class (no pupil, several, one of another class, or searches that answered
+  different pupils: no write at all); and only the writes of a note of the
+  run: the save of a new note for that pupil (`itemID` `0`, no other pupils,
+  no assignees, `refreshPupilNotes` `0`), at most a few per run, and the edit
+  and delete of a note the run wrote, by the ID the LVS answered last (every
+  edit gives a note a new ID, #261), and the check and take-over of the edit
+  lock of such a note (`checkItemEditor`, `forceMeAsEditor`). The files of a
+  note (#263) go into an upload directory the guard handed out, which the
+  save or the edit takes (once), and an edit removes only files the live
+  suite made (`filesToDelete`) and copies none (`filesToCopy` `{}`).
+  `test/live/live_wire_guard_test.dart` checks it.
+- **Every note a run writes is deleted at the end of the run**, in a
+  `tearDown` that also runs when a test failed, and the test reads the
+  category again to check that it is gone. The test pupil's other notes
+  (written by others) are never touched.
+- What a test writes is an **obvious fake**: a title that starts with
+  "dartschool test" and the run's tag (the guard refuses another), and
+  "Testnotitie." in a text; an attachment is a small text file that says
+  "test".
+- In issues, PRs and commit messages, the answer to a write is described by
+  its shape, like the answer to a read (rule 2); the test pupil's name and
+  IDs are values like any other. The fixtures of the answers to writes are
+  written by hand (rule 3), each kind in `lvsFixtureKinds`: `notewrites`
+  for `showStartPage` (the short answer to a save) and `updateDelItems` (a
+  delete); the LVS answers an edit with the notes of the category
+  (`renderPupilNotes`, #261), a fixture of the `notes` kind.
+- The library's writes are on an allowlist of their own (`LvsWire.writes`,
+  next to its reads), sent by methods of their own: a read never goes out as
+  a write. It refuses other pupils of the same note (`bulkPupils`) and
+  assignees (`fixedData.assignees`, who are notified); a write goes out once,
+  never again after logging in. Errors follow rule 6: no title, text, name or
+  ID in a message.
 
 ## Capturing with the browser
 

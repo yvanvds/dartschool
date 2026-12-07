@@ -347,6 +347,51 @@ void main() {
       expect(notes.map((n) => n.viewed), [false, true, false]);
     });
 
+    test("a note's rights: edit and delete above 0 allowed, 0 and -1 not "
+        '(#261)', () async {
+      final (_, lvs) = await _serve({'notes': _xml('category.xml')});
+
+      final notes = await _notesOf(lvs);
+
+      expect(notes.first.rights, {
+        'edit': 1,
+        'print': 1,
+        'duplicate': 1,
+        'follow': 1,
+        'unfollow': -1,
+        'del': 0,
+      });
+      expect(notes.map((n) => n.canEdit), [true, false, false]);
+      expect(notes.map((n) => n.canDelete), [false, false, false]);
+      expect(notes[1].rights['del'], -1);
+    });
+
+    test(
+      "a note's rights as texts, with a value that is no number, or "
+      'that are no JSON object: read leniently, never refused (#261)',
+      () async {
+        final rights = RegExp(r'<rights>.*?</rights>');
+        var i = 0;
+        final answer = _fixture('notes/category.xml').replaceAllMapped(
+          rights,
+          (_) => switch (i++) {
+            0 =>
+              '<rights><![CDATA[{"edit":"1","del":"2","print":true}]]></rights>',
+            1 => '<rights><![CDATA[not json]]></rights>',
+            _ => '<rights/>',
+          },
+        );
+        final (_, lvs) = await _serve({'notes': _text(answer)});
+
+        final notes = await _notesOf(lvs);
+
+        expect(notes.first.rights, {'edit': 1, 'del': 2});
+        expect(notes.first.canEdit && notes.first.canDelete, isTrue);
+        expect(notes.skip(1).map((n) => n.rights), [isEmpty, isEmpty]);
+        expect(notes.skip(1).map((n) => n.canEdit), [false, false]);
+      },
+    );
+
     test('every field type: its label, the text to show, and what the type '
         'adds; an unknown type kept with its raw values', () async {
       final (_, lvs) = await _serve({'notes': _xml('category.xml')});
@@ -1494,11 +1539,16 @@ void main() {
             }),
           },
         ),
+        // A category's template (#259) is a read with catID alone, not with
+        // a pupil.
         (
           'POST',
           dispatcher,
           {
-            'command': request('lvs_cats', 'getCatParams', {'catID': '900401'}),
+            'command': request('lvs_cats', 'getCatParams', {
+              'catID': '900401',
+              'userID': '900001',
+            }),
           },
         ),
         // The read, of another subsystem, with a param more, twice, with

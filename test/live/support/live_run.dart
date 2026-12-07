@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'live_client.dart';
 import 'live_lock.dart';
 import 'live_wire_guard.dart';
+import 'lvs_write_pupil.dart';
 
 /// Where a message the run sent arrived: its headers with its subject in
 /// the inbox and in the sent box.
@@ -128,7 +129,12 @@ class LiveRun {
     SmartschoolClient? client;
     try {
       client = await createLiveClient(credentials);
-      final guard = LiveWireGuard(host: credentials.mainUrl, runTag: tag);
+      final guard = LiveWireGuard(
+        host: credentials.mainUrl,
+        runTag: tag,
+        // The test pupil of the LVS writes, from the environment (#258).
+        lvsWritePupil: LvsWritePupil.fromEnvironment(),
+      );
       client.dio.interceptors.add(guard);
       final messages = MessagesService(client);
       final own = await messages.getCurrentUserAsRecipient();

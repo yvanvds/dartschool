@@ -1191,6 +1191,106 @@ void main() {
         expect(server.plannerLog, [_readLesson, _readLesson]);
       });
 
+      // #250: the edit returns the element both when it sent the info and
+      // when the element had it already, and compared as HTML. A caller that
+      // compared with `==` (smartschool-mcp's edit_planned_element) reported
+      // "changed" for `<br>` against `<br />` while nothing was sent. The
+      // comparison is public now, as `PlannerService.sameInfo`: these tests
+      // hold it to what the edits do.
+      group('PlannerService.sameInfo, the comparison of the edits (#250)', () {
+        test('an info with <br> against <br />: not ==, but the same info, '
+            'and the edit sends nothing', () async {
+          const held = '<p>a<br>b</p>';
+          const newInfo = '<p>a<br />b</p>';
+          final (server, planner) = await serve({
+            _readLesson: [
+              _json(
+                _with(
+                  _lesson,
+                  changes: {'publicInfo': held, 'privateInfo': held},
+                ),
+              ),
+            ],
+          });
+
+          final detail = await planner.getDetail(_listed(_lesson));
+          expect(detail.publicInfo == newInfo, isFalse, reason: 'literally');
+          expect(PlannerService.sameInfo(detail.publicInfo, newInfo), isTrue);
+          expect(PlannerService.sameInfo(detail.privateInfo, newInfo), isTrue);
+
+          final public = await planner.changePublicInfo(
+            _listed(_lesson),
+            newInfo,
+          );
+          final private = await planner.changePrivateInfo(
+            _listed(_lesson),
+            newInfo,
+          );
+
+          expect(server.plannerLog, [_readLesson, _readLesson, _readLesson]);
+          expect(public.publicInfo, held, reason: 'the element as read');
+          expect(private.privateInfo, held);
+        });
+
+        // Held by the element, and another info.
+        const otherInfo = {
+          'other markup': (
+            '<p>Breng je laptop opgeladen mee</p>',
+            '<p>Breng je laptop <strong>opgeladen</strong> mee</p>',
+          ),
+          'a tag written as text': ('<p><b>vet</b></p>', '<p>&lt;b&gt;vet</p>'),
+          'other text': ('<p>Lussen</p>', '<p>Functies</p>'),
+          'an empty info': ('', '<p>Lussen</p>'),
+          'a space more': ('<p>a b</p>', '<p>a  b</p>'),
+        };
+        final cases = {
+          for (final MapEntry(key: what, value: (sent, kept))
+              in sameHtml.entries)
+            what: (held: kept, wanted: sent, same: true),
+          for (final MapEntry(key: what, value: (held, wanted))
+              in otherInfo.entries)
+            what: (held: held, wanted: wanted, same: false),
+        };
+        for (final MapEntry(key: what, value: (:held, :wanted, :same))
+            in cases.entries) {
+          test('$what: sameInfo is ${same ? 'true' : 'false'}, and the edit '
+              '${same ? 'sends nothing' : 'sends the info'}', () async {
+            expect(PlannerService.sameInfo(held, wanted), same);
+            expect(PlannerService.sameInfo(wanted, held), same);
+
+            final (server, planner) = await serve({
+              _readLesson: [
+                _json(_with(_lesson, changes: {'publicInfo': held})),
+              ],
+              _changePublic: [
+                _json(_with(_lesson, changes: {'publicInfo': wanted})),
+              ],
+            });
+
+            final changed = await planner.changePublicInfo(
+              _listed(_lesson),
+              wanted,
+            );
+
+            if (same) {
+              expect(server.plannerLog, [_readLesson]);
+              expect(changed.publicInfo, held);
+            } else {
+              expect(server.plannerLog, [_readLesson, _changePublic]);
+              expect(server.bodyOf(_changePublic), {'newInfo': wanted});
+              expect(changed.publicInfo, wanted);
+            }
+          });
+        }
+
+        test('the same text is the same info, even when it is no HTML that '
+            'parses back to itself', () {
+          const odd = '<p>a</b>';
+          expect(PlannerService.sameInfo(odd, odd), isTrue);
+          expect(PlannerService.sameInfo('', ''), isTrue);
+        });
+      });
+
       test('other markup is not the same: unconfirmed', () async {
         final (server, planner) = await serve({
           _readLesson: [_json(_lesson)],

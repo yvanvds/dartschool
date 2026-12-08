@@ -1,3 +1,11 @@
+## Unreleased
+
+### Added
+- Planner: `PlannerService.sameInfo(a, b)` (static) is the comparison of an info that `changePublicInfo` and `changePrivateInfo` use before they send and in the planner's answer (#250), until now private (#155): the same text, or the same HTML once each side is parsed as a fragment and written out again (`&quot;` and `"`, `<br>` and `<br />`). The edits return the element both when they sent the info and when the element had it already; an app that tells its user which of the two happened compares with `sameInfo`, not with `==`.
+
+### Tests
+- `test/planner_lesson_test.dart` holds `PlannerService.sameInfo` to the edits (#250): for each info in another form of the same HTML, and for other infos (other markup, a tag written as text, other text, an empty info, a space more), `sameInfo` holds, both ways, exactly when `changePublicInfo` sends nothing; and the case of the issue, `<br>` against `<br />`, is not `==` but the same info, which neither edit sends.
+
 ## 0.4.7 - 2026-12-07
 
 ### Can break a build

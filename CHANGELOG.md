@@ -3,8 +3,12 @@
 ### Added
 - Planner: `PlannerService.sameInfo(a, b)` (static) is the comparison of an info that `changePublicInfo` and `changePrivateInfo` use before they send and in the planner's answer (#250), until now private (#155): the same text, or the same HTML once each side is parsed as a fragment and written out again (`&quot;` and `"`, `<br>` and `<br />`). The edits return the element both when they sent the info and when the element had it already; an app that tells its user which of the two happened compares with `sameInfo`, not with `==`.
 
+### Fixed
+- My groups: `MyGroupsService.addMembers` and `setMembers` refuse a co-account (#256). A co-account that `MessagesService.searchRecipientsForCompose` finds (`MessageSearchUser.userLt` `1` or `2`, such as a parent's account of a pupil) has the user ID and platform of the person's own account, and the member picker's item holds no more than those: it went out as the person's own account, which was added in its place (`true`), or, when that account was a member already, nothing changed (`false`). Now it is an `ArgumentError` that names the user by its ID, before anything is sent, as for a person of another school. Whether the picker can hold a co-account at all was not researched. The dartdoc of `MessageSearchUser.userLt` says what it holds.
+
 ### Tests
 - `test/planner_lesson_test.dart` holds `PlannerService.sameInfo` to the edits (#250): for each info in another form of the same HTML, and for other infos (other markup, a tag written as text, other text, an empty info, a space more), `sameInfo` holds, both ways, exactly when `changePublicInfo` sends nothing; and the case of the issue, `<br>` against `<br />`, is not `==` but the same info, which neither edit sends.
+- `test/my_group_members_write_test.dart` checks the flow of #256 against the fake Smartschool: a compose search that finds a pupil and their two co-accounts (one user ID and platform, `userLT` 1 and 2), each co-account refused by `addMembers` (alone and with the pupil) and `setMembers` before anything is sent, before and after the pupil's own account is added, which `addMembers` does; and a co-account in the table of refused people. `test/live/my_group_members_write_live_test.dart` checks that a co-account of the own account is refused before anything is sent.
 
 ## 0.4.7 - 2026-12-07
 

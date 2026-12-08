@@ -1,7 +1,7 @@
 // Tests for issue #253: the changes of the members of an own mail group
 // ("Mijn groepen", `/?module=Profile&file=mygroups`) by `MyGroupsService`:
 // addMembers, setMembers, clearMembers and removeMember, against a fake
-// Smartschool.
+// Smartschool. And #256: a co-account the compose search finds is refused.
 //
 // The fake keeps the members of its groups and a PHP session, and answers
 // like Smartschool (seen live on 2026-11-16, see the issue): loading a
@@ -49,6 +49,10 @@ const _withoutMembers = MyGroup(id: 900502, name: 'testgroep zorg');
 const _piet = FakeMyGroupPerson(900011, 'Peeters Piet');
 const _celine = FakeMyGroupPerson(900012, 'Dupré Céline');
 
+/// A pupil of the own school who is no member of a group, whose co-accounts
+/// the compose search finds too (#256).
+const _lars = FakeMyGroupPerson(900013, 'Peeters Lars');
+
 /// A person of another school of the school group (platform 4070).
 const _koen = FakeMyGroupPerson(
   900021,
@@ -81,7 +85,7 @@ const _remove = 'POST deleteUser';
 List<String> _change(int id) => [_page(id), _read(id), _confirm(id), _save(id)];
 
 /// The names of the fake people: an error must not quote them.
-const _names = ['Janssens', 'Peeters', 'Dupont', 'Dupré', 'Wouters'];
+const _names = ['Janssens', 'Peeters', 'Dupont', 'Dupré', 'Wouters', 'Lars'];
 
 /// An answer of the fake.
 ResponseBody _answer(
@@ -123,6 +127,7 @@ class _Smartschool implements HttpClientAdapter {
       ...myGroupPeopleOfMembersFixture(),
       _piet,
       _celine,
+      _lars,
       _koen,
     ])
       person.userId: person,
@@ -401,13 +406,40 @@ Matcher _argumentError(List<String> parts) => isA<ArgumentError>().having(
   ]),
 );
 
-/// A compose search's answer that finds the people [found].
-String _searchUsers(List<FakeMyGroupPerson> found) =>
-    '<results><type>0</type><ssID>4069</ssID>'
-    '<parentNodeId>insertSearchFieldContainer_0_0</parentNodeId><groups />'
-    '<users>${[for (final p in found) '<user><userID>${p.userId}</userID><text>${p.name}</text><value>${p.name}</value><selectable>on</selectable><ssID>${p.ssId}</ssID><ssPlName /><userLT>0</userLT><coaccountname /><classname /><schoolname>${p.schoolName}</schoolname><picture /></user>'].join()}</users>'
-    '<sgrdetails><sgrselect>1</sgrselect><dosgrsearch>0</dosgrsearch>'
-    '</sgrdetails></results>';
+/// A compose search's answer that finds the people [found], by their main
+/// account (`userLT` 0), and after each of [coAccountsOf] its two
+/// co-accounts (#256), as the issue describes them: the person's `userID`
+/// and `ssID`, with `userLT` 1 and 2 (their `coaccountname` made up).
+String _searchUsers(
+  List<FakeMyGroupPerson> found, {
+  List<FakeMyGroupPerson> coAccountsOf = const [],
+}) {
+  final users = [
+    for (final p in found) ...[
+      _searchUser(p),
+      if (coAccountsOf.contains(p))
+        for (final userLt in [1, 2])
+          _searchUser(p, userLt: userLt, coAccountName: 'Wouters Koen'),
+    ],
+  ];
+  return '<results><type>0</type><ssID>4069</ssID>'
+      '<parentNodeId>insertSearchFieldContainer_0_0</parentNodeId><groups />'
+      '<users>${users.join()}</users>'
+      '<sgrdetails><sgrselect>1</sgrselect><dosgrsearch>0</dosgrsearch>'
+      '</sgrdetails></results>';
+}
+
+/// The `<user>` of [p] in a compose search's answer: its main account, or
+/// with [userLt] above 0 one of its co-accounts.
+String _searchUser(
+  FakeMyGroupPerson p, {
+  int userLt = 0,
+  String coAccountName = '',
+}) =>
+    '<user><userID>${p.userId}</userID><text>${p.name}</text>'
+    '<value>${p.name}</value><selectable>on</selectable>'
+    '<ssID>${p.ssId}</ssID><ssPlName /><userLT>$userLt</userLT>'
+    '<coaccountname>$coAccountName</coaccountname><classname /><schoolname>${p.schoolName}</schoolname><picture /></user>';
 
 void main() {
   forbidRealNetwork();
@@ -467,6 +499,59 @@ void main() {
       throwsA(_argumentError(['900021', 'another school'])),
     );
     expect(server.log, isEmpty);
+  });
+
+  test('a co-account the compose search finds is refused before anything is '
+      "sent, also once the pupil's own account is a member; the pupil's own "
+      'account is added (#256)', () async {
+    await serve(
+      _Smartschool()
+        ..composeForm = _composeForm
+        ..searchAnswer = _searchUsers([_lars], coAccountsOf: [_lars]),
+    );
+
+    final (users, _) = await MessagesService(
+      client,
+    ).searchRecipientsForCompose('Pe');
+    // The pupil and their two co-accounts: one user ID and platform, of
+    // the own school.
+    expect(
+      [for (final u in users) (u.userId, u.ssId, u.userLt)],
+      [(900013, 4069, 0), (900013, 4069, 1), (900013, 4069, 2)],
+    );
+    expect(users.map((u) => u.otherSchool), everyElement(isFalse));
+    final [lars, ...coAccounts] = users;
+    server.log.clear();
+
+    Future<void> refused() async {
+      for (final coAccount in coAccounts) {
+        final parts = ['900013', 'co-account', 'userLt ${coAccount.userLt}'];
+        await expectLater(
+          groups.addMembers(_withMembers, [coAccount]),
+          throwsA(_argumentError(parts)),
+        );
+        await expectLater(
+          groups.addMembers(_withMembers, [lars, coAccount]),
+          throwsA(_argumentError(parts)),
+        );
+        await expectLater(
+          groups.setMembers(_withMembers, [coAccount]),
+          throwsA(_argumentError(parts)),
+        );
+      }
+      expect(server.log, isEmpty);
+    }
+
+    // Before: the pupil's own account was added in the co-account's place.
+    await refused();
+    expect(await memberIds(_withMembers), [900003, 900001, 900002]);
+
+    expect(await groups.addMembers(_withMembers, [lars]), isTrue);
+    expect(await memberIds(_withMembers), [900003, 900001, 900013, 900002]);
+
+    // Before: false, "nothing to change", for a co-account of a member.
+    await refused();
+    expect(await memberIds(_withMembers), [900003, 900001, 900013, 900002]);
   });
 
   group('addMembers', () {
@@ -560,8 +645,9 @@ void main() {
     });
 
     test('no people, a person of another school, one whose school is not '
-        'known, one without an ID or platform, or people of two platforms: an '
-        'ArgumentError that names no one; nothing is sent', () async {
+        'known, a co-account, one without an ID or platform, or people of two '
+        'platforms: an ArgumentError that names no one; nothing is '
+        'sent', () async {
       await serve(_Smartschool());
 
       for (final (users, parts) in [
@@ -571,6 +657,20 @@ void main() {
           ['900021', 'another school'],
         ),
         ([_user(_piet, otherSchool: null)], ['900011', 'not known']),
+        (
+          [
+            _user(_piet),
+            MessageSearchUser(
+              userId: _piet.userId,
+              displayName: _piet.name,
+              ssId: _piet.ssId,
+              coaccountName: 'Wouters Koen',
+              otherSchool: false,
+              userLt: 1,
+            ),
+          ],
+          ['900011', 'co-account', 'userLt 1'],
+        ),
         (
           [
             const MessageSearchUser(

@@ -137,7 +137,7 @@ void main() {
       });
 
       test('refused before anything is sent: no people, a person of another '
-          'school, one whose school is not known', () async {
+          'school, one whose school is not known, a co-account', () async {
         final sent = run.guard.requestsSent;
         // Made-up people: none of them is sent.
         const otherSchool = MessageSearchUser(
@@ -162,6 +162,21 @@ void main() {
         );
         await expectLater(
           groups.addMembers(made, [unknown]),
+          throwsArgumentError,
+        );
+        // A co-account of the own account, as the compose search gives one
+        // (#256): the own account's user ID and platform, userLt 1. Sent, it
+        // would add the own account.
+        await expectLater(
+          groups.addMembers(made, [
+            MessageSearchUser(
+              userId: run.own.userId,
+              displayName: run.own.displayName,
+              ssId: run.own.ssId,
+              otherSchool: false,
+              userLt: 1,
+            ),
+          ]),
           throwsArgumentError,
         );
 

@@ -122,7 +122,8 @@ export '../models/my_group_models.dart';
 /// members, [clearMembers] removes them all, [removeMember] removes one.
 /// They take people as `MessagesService.searchRecipientsForCompose` finds
 /// them, of the own school only (adding a person of another school of the
-/// school group was not tried), and change only groups with people as their
+/// school group was not tried), by their main account (adding a co-account
+/// was not tried, #256), and change only groups with people as their
 /// members (a class or a group as a member was not tried). The first three
 /// send the picker's steps in the session of the members page, **once**,
 /// and check the members page Smartschool answers: exactly the members
@@ -139,7 +140,8 @@ export '../models/my_group_models.dart';
 ///   with neither a name nor a description. Nothing was saved (for a name
 ///   another group has, the list was read). [addMembers] and [setMembers]
 ///   without people, or with a person who is not known to be of the own
-///   school; [removeMember] of a member that is not a person (#253).
+///   school, or a co-account (#256); [removeMember] of a member that is not
+///   a person (#253).
 ///   Nothing was sent.
 /// - [SmartschoolMyGroupsError]: Smartschool answered a read with something
 ///   the service cannot use: another status than `200` (its
@@ -494,8 +496,11 @@ class MyGroupsService {
   /// finds them (or the own account, as
   /// `MessagesService.getCurrentUserAsRecipient` gives it): each must be of
   /// the own school ([MessageSearchUser.otherSchool] `false`), since adding
-  /// a person of another school of the school group was not tried. The same
-  /// person twice is added once.
+  /// a person of another school of the school group was not tried, and a
+  /// main account ([MessageSearchUser.userLt] `0`): a co-account, such as a
+  /// parent's account of a pupil, has the pupil's user ID and platform, and
+  /// the picker would add the pupil's own account in its place (#256). The
+  /// same person twice is added once.
   ///
   /// Smartschool's member picker replaces the members with the selection it
   /// is sent, so this sends the current members with the new ones, in the
@@ -516,8 +521,9 @@ class MyGroupsService {
   ///
   /// Throws an [ArgumentError], without sending anything, when [users] is
   /// empty, or holds a person of another school, one whose school is not
-  /// known ([MessageSearchUser.otherSchool] `null`), one without a user ID
-  /// or platform, or people of different platforms. Throws a
+  /// known ([MessageSearchUser.otherSchool] `null`), a co-account, one
+  /// without a user ID or platform, or people of different platforms.
+  /// Throws a
   /// [SmartschoolMyGroupNotFoundError] when the user has no own group with
   /// [group]'s ID, and a [SmartschoolMyGroupsError] when the members page,
   /// the picker's selection or the picker's answer to the new selection
@@ -543,7 +549,8 @@ class MyGroupsService {
   /// confirmed, `false` when [users] are its members already (nothing but
   /// the reads was sent).
   ///
-  /// [users] as for [addMembers]: people of the own school, each once. An
+  /// [users] as for [addMembers]: people of the own school, by their main
+  /// account (no co-account), each once. An
   /// empty [users] is refused: [clearMembers] empties a group. Sent and
   /// confirmed as [addMembers] does, with [users] alone as the picker's new
   /// selection; throws what it throws.
@@ -1022,8 +1029,16 @@ class MyGroupsService {
   ///
   /// Throws an [ArgumentError] for a user of another school
   /// ([MessageSearchUser.otherSchool] `true`: not tried, #238), one whose
-  /// school is not known (`null`), one without a user ID or platform, and
-  /// users of different platforms. Names a user by its ID only.
+  /// school is not known (`null`), a co-account
+  /// ([MessageSearchUser.userLt] not `0`, #256), one without a user ID or
+  /// platform, and users of different platforms. Names a user by its ID
+  /// only.
+  ///
+  /// A co-account (a parent's account of a pupil) has the user ID and the
+  /// platform of the pupil's own account, and the picker's item holds no
+  /// more than those two: sent as one, it would add the pupil's own account
+  /// in its place (#256). Whether the picker can hold a co-account at all
+  /// was not researched.
   static List<_Person> _people(Iterable<MessageSearchUser> users) {
     final people = <_Person>[];
     final seen = <int>{};
@@ -1044,6 +1059,15 @@ class MyGroupsService {
               'is null): take people from '
               'MessagesService.searchRecipientsForCompose, or the own account '
               'from MessagesService.getCurrentUserAsRecipient.',
+          'users',
+        );
+      }
+      if (user.userLt != 0) {
+        throw ArgumentError(
+          'User $id is a co-account (userLt ${user.userLt}), not the '
+              "person's own account: adding a co-account to an own group was "
+              "not tried, and the member picker's item would name the "
+              "person's own account in its place.",
           'users',
         );
       }

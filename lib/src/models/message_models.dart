@@ -668,7 +668,11 @@ class MessageSearchUser {
   /// recipients of a reply form and of a sent message.
   final bool? otherSchool;
 
-  /// The `userLT` value from the search response (usually 0).
+  /// The `userLT` value from the search response: `0` for a person's own
+  /// (main) account, `1` or `2` for one of their co-accounts (a parent's
+  /// account of a pupil), which has the [userId] and [ssId] of the person's
+  /// own account. `MyGroupsService.addMembers` and `setMembers` refuse a
+  /// co-account (#256).
   final int userLt;
 
   const MessageSearchUser({

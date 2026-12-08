@@ -41,7 +41,10 @@ export '../models/planner_models.dart';
 /// adds an own appointment ("Afspraak", such as an exam supervision) to the
 /// user's own calendar ([planMeeting], #266), reschedules it
 /// ([rescheduleMeeting]) and moves it to the planner's trash
-/// ([trashMeeting]). See *Writes* below.
+/// ([trashMeeting]); and it lists the own to-do's ([getToDos], #267), adds
+/// one ([addToDo]), marks it as done or not done ([resolveToDo],
+/// [unresolveToDo]) and moves it to the planner's trash ([trashToDo]). See
+/// *Writes* below.
 ///
 /// For the planner's workload view ("werkbelasting") it reads the school's
 /// assignment types ([getAssignmentTypes]), the assignments of classes in a
@@ -115,8 +118,9 @@ export '../models/planner_models.dart';
 /// [planLessonContentInto], [clearLesson], [planAssignment],
 /// [trashAssignment], [renameElement], [changePublicInfo],
 /// [changePrivateInfo], [changeGoals], [planLessonCluster],
-/// [trashPlannedLessonCluster], [planMeeting], [rescheduleMeeting] and
-/// [trashMeeting] change the planner, each with one POST for
+/// [trashPlannedLessonCluster], [planMeeting], [rescheduleMeeting],
+/// [trashMeeting], [addToDo], [resolveToDo], [unresolveToDo] and
+/// [trashToDo] change the planner, each with one POST for
 /// one element ([planLessonContentInto]: one POST for all its hours);
 /// [saveAsLessonContent] adds a lesfiche to the Lesfiches library through
 /// the planner, with one POST, and leaves the lesson as it is:
@@ -175,6 +179,15 @@ export '../models/planner_models.dart';
 ///   to: DateTime(2027, 1, 19, 15, 20),
 /// );
 /// await planner.trashMeeting(watch); // to the planner's trash
+///
+/// // An own to-do, in the own planner only.
+/// final todo = await planner.addToDo(
+///   name: 'Rapportcommentaren nalezen',
+///   from: DateTime(2027, 1, 20),
+///   wholeDay: true,
+/// );
+/// await planner.resolveToDo(todo); // done
+/// await planner.trashToDo(todo); // to the planner's trash
 /// ```
 ///
 /// Each write that changes an element reads it again first and refuses,
@@ -185,16 +198,17 @@ export '../models/planner_models.dart';
 /// assignment is organised by the authenticated user, of one of the school's
 /// assignment types. An appointment that reaches others (extra
 /// participants, other calendars) or repeats is not changed either. The
-/// fill of a slot, the clear of a lesson, the create of an assignment or an
-/// appointment and their move to the trash are sent once, never again
-/// after logging in again; the edits and the reschedule, which set a value,
-/// are retried once after logging in again, as a read is. A write that went
+/// fill of a slot, the clear of a lesson, the create of an assignment, an
+/// appointment or a to-do and their move to the trash are sent once, never
+/// again after logging in again; the edits, the reschedule and the mark of
+/// a to-do as done or not done, which set a value, are retried once after
+/// logging in again, as a read is. A write that went
 /// out without the planner's answer confirming it throws a
 /// [SmartschoolPlannerSaveUnconfirmedError]. Of the planner's trash the
 /// service only uses the move of one own assignment ([trashAssignment]),
-/// planned lesson cluster ([trashPlannedLessonCluster]) or appointment
-/// ([trashMeeting]); it
-/// never uses its permanent delete
+/// planned lesson cluster ([trashPlannedLessonCluster]), appointment
+/// ([trashMeeting]) or to-do ([trashToDo]); it never uses its permanent
+/// delete
 /// (`DELETE {plannedElementType}/{platformId}/{id}`), its restore, or its
 /// bulk endpoints but `planned-elements/replace-with-lesson-content`
 /// ([planLessonContentInto]): not `planned-elements/trash`,
@@ -255,16 +269,16 @@ export '../models/planner_models.dart';
 /// - [SmartschoolPlannerSaveUnconfirmedError]: a write went out, but the
 ///   planner's answer does not confirm it. It may or may not have been
 ///   made: read the element again (for a new assignment, the calendar of
-///   one of its classes).
+///   one of its classes; for a new to-do, [getToDos]).
 /// - [SmartschoolSessionExpiredError]: Smartschool did not accept the
 ///   session, also after the client logged in again and retried the request
 ///   once; for the fill of a slot, the replace of a lesson, the plan of a
 ///   lesfiche into several hours, the save of a lesson as a lesfiche, the
 ///   clear of a lesson, the create and trash of an assignment, the plan
 ///   and trash of a lesson cluster, and the create and trash of an
-///   appointment, which are not retried, at once. The request was
-///   not carried out: call the method again, the client logs in before its
-///   next request (#134).
+///   appointment and of a to-do, which are not retried, at once. The
+///   request was not carried out: call the method again, the client logs in
+///   before its next request (#134).
 /// - Another [SmartschoolAuthenticationError]: logging in again for the
 ///   request failed.
 /// - [SmartschoolConnectionError]: Smartschool could not be reached.
@@ -300,7 +314,10 @@ class PlannerService {
   /// `planned-lesson-clusters/{platformId}/{id}/trash`
   /// ([trashPlannedLessonCluster]), `planned-meetings/` ([planMeeting]),
   /// `planned-meetings/{platformId}/{id}/reschedule` ([rescheduleMeeting])
-  /// and `planned-meetings/{platformId}/{id}/trash` ([trashMeeting]); and
+  /// and `planned-meetings/{platformId}/{id}/trash` ([trashMeeting]),
+  /// `planned-to-dos/` ([addToDo]),
+  /// `planned-to-dos/{platformId}/{id}/resolve` ([resolveToDo]),
+  /// `.../unresolve` ([unresolveToDo]) and `.../trash` ([trashToDo]); and
   /// `planned-lesson-clusters/list` ([getPlannedLessonClusters]), which only
   /// reads. The
   /// planner also answers POSTs on it that change the planner or the user's
@@ -310,7 +327,9 @@ class PlannerService {
   /// `announce` and `remove-announcement`, `update-in-source-module`,
   /// `apply-curriculum-concordance`, `change-minidb-items`, an appointment's
   /// `change-privacy`, `change-extra-participants` (which invites) and
-  /// `change-locations`, the other bulk endpoints (`planned-elements/trash`,
+  /// `change-locations`, a to-do's `pin` and `unpin`, `change-user-color`
+  /// and `user-settings/save/todo` (the user's own settings), the other bulk
+  /// endpoints (`planned-elements/trash`,
   /// `planned-elements/delete`, `planned-elements/bulk/...`, the other
   /// `planned-elements/replace-with-...`), and
   /// `planned-elements/{calendarType}/{calendarId}/trash?from=&to=`, which
@@ -1328,13 +1347,14 @@ class PlannerService {
   }
 
   /// Renames [element], an element of the authenticated user's own planner
-  /// (a lesson, an assignment or an appointment), to [newName], which goes
-  /// out without the white space around it. Returns the element as the
-  /// planner holds it after the change.
+  /// (a lesson, an assignment, an appointment or a to-do), to [newName],
+  /// which goes out without the white space around it. Returns the element
+  /// as the planner holds it after the change.
   ///
   /// Sends `POST {plannedElementType}/{platformId}/{id}/rename` with
   /// `{"newName": newName}` (tried live on a lesson and on an assignment,
-  /// 2026-10-02, and on an appointment, 2026-12-08). See [changePublicInfo]
+  /// 2026-10-02, and on an appointment and a to-do, 2026-12-08). See
+  /// [changePublicInfo]
   /// for the checks before it, and for what this throws.
   ///
   /// Throws an [ArgumentError], without sending anything, when [newName] is
@@ -1368,7 +1388,9 @@ class PlannerService {
   /// pupils: its public info is the one info its form shows, which those
   /// who see the appointment read. The planner sets its
   /// [PlannedElementDetail.info] to the same value (seen live, 2026-12-08),
-  /// and gives it no private info.
+  /// and gives it no private info. A to-do ([PlannedElementType.toDo],
+  /// [addToDo]) has its public info only: no [PlannedElementDetail.info] and
+  /// no private info (seen live, 2026-12-08).
   ///
   /// Before it sends anything, it reads the element again (its detail) and
   /// refuses with a [SmartschoolPlannerWriteRefusedError] an element that is
@@ -1376,8 +1398,8 @@ class PlannerService {
   /// colleagues' elements), or whose capabilities do not allow the change
   /// (`canUserEdit` and `canUserChangePublicInfo`; for [renameElement]
   /// `canUserRename`, for [changePrivateInfo] `canUserChangePrivateInfo`,
-  /// which an appointment does not have). It refuses an appointment that
-  /// reaches others or repeats as [rescheduleMeeting] does
+  /// which an appointment and a to-do do not have). It refuses an
+  /// appointment that reaches others or repeats as [rescheduleMeeting] does
   /// ([PlannerWriteRefusalReason.sharedMeeting],
   /// [PlannerWriteRefusalReason.recurring]). An element that is gone throws
   /// a [SmartschoolPlannedElementNotFoundError]. When the element already
@@ -1385,7 +1407,7 @@ class PlannerService {
   ///
   /// Sends `POST {plannedElementType}/{platformId}/{id}/change-public-info`
   /// with `{"newInfo": newInfo}` (tried live on a lesson, 2026-10-02, and on
-  /// an appointment, 2026-12-08). The
+  /// an appointment and a to-do, 2026-12-08). The
   /// change sets a value, so sending it again does not change the outcome:
   /// it is retried once after logging in again, as a read is. When the
   /// planner's answer is not the element with that value (or no usable
@@ -2568,6 +2590,330 @@ class PlannerService {
     _ => true,
   };
 
+  // ---------------------------------------------------------------------------
+  // Own to-do's
+  // ---------------------------------------------------------------------------
+
+  /// The icon [addToDo] gives a to-do when the caller names none
+  /// (`icon_fill_flag`): the icon the planner's web client gives a new to-do,
+  /// which the create was tried with.
+  static const defaultToDoIcon = 'icon_fill_flag';
+
+  /// The colour [addToDo] gives a to-do when the caller names none
+  /// (`tangerine-500`): the web client's default colour of a to-do
+  /// (`tangerine`) at the tint it sends a new one with, which the create was
+  /// tried with.
+  static const defaultToDoColor = 'tangerine-500';
+
+  /// How long a to-do of [addToDo] lasts when it is given no end: 30
+  /// minutes, the web client's default length of a to-do
+  /// (`defaultToDoDurationInMinutes`).
+  static const defaultToDoDuration = Duration(minutes: 30);
+
+  /// The authenticated user's own to-do's ("Eigen to-do", #267) whose date
+  /// falls in the period from [from] to [to], in the planner's order, done
+  /// ones too: [PlannedElement.isResolved] tells whether one is done.
+  ///
+  /// The same as [getPlannedElements] of [ownCalendar] with
+  /// [PlannedElementType.toDo]: `GET planned-elements/user/{id}?from=&to=`
+  /// with `types=planned-to-dos`, the request with which the planner's web
+  /// client fills its to-do column (it asks for the user's assignments and
+  /// lesson cluster assignments in the same request, which this leaves out).
+  /// A new to-do is in the list at once, and a done one stays in it (tried
+  /// live, 2026-12-08); [getPlannedElements] without [PlannedElementType]s
+  /// lists the to-do's of the period too, among the other elements. [from]
+  /// and [to] go out as for [getPlannedElements].
+  ///
+  /// The list does not hold a to-do's info: read it with [getDetail]
+  /// ([PlannedElementDetail.publicInfo]). A to-do that is pinned to the top
+  /// of the web client's column ([PlannedElement.pinned]) is only in the
+  /// list of its own period: the column reads the pinned ones with a request
+  /// of their own (`planned-elements/pinned`), which the service does not
+  /// send.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [to] is
+  /// before [from].
+  Future<List<PlannedElement>> getToDos({
+    required DateTime from,
+    required DateTime to,
+  }) async {
+    _checkPeriod(from, to);
+    return getPlannedElements(
+      await ownCalendar(),
+      from: from,
+      to: to,
+      types: const {PlannedElementType.toDo},
+    );
+  }
+
+  /// Adds an own to-do ("Eigen to-do" in the planner's `+` menu,
+  /// `planned-to-dos`, #267) to the authenticated user's own planner: a
+  /// task for the user, such as handing in grades, shown in the planner's
+  /// to-do column on its date. Returns the to-do: a new element of type
+  /// [PlannedElementType.toDo], organised by the authenticated user, not
+  /// done ([PlannedElement.isResolved] `false`).
+  ///
+  /// - [name] goes out without the white space around it;
+  /// - [from] is its date and time, which a to-do always has in the
+  ///   planner (its web client sends no to-do without one); [to] its end,
+  ///   [defaultToDoDuration] after [from] when it is `null`, as in the web
+  ///   client. Both go out as [formatDateTime] writes them; [to] must be
+  ///   after [from];
+  /// - with [wholeDay], only the dates of [from] and [to] count (in the
+  ///   local time of this machine; [to] `null` is the day of [from]): the
+  ///   to-do takes the whole days from the one to the other, from
+  ///   `00:00:00` of the first to `23:59:59` of the last, which the planner
+  ///   keeps (tried live);
+  /// - [publicInfo] is its info (HTML, `""` for none, sent as given): a
+  ///   to-do has no other info ([PlannedElementDetail.info] and
+  ///   [PlannedElementDetail.privateInfo] stay `""`);
+  /// - [icon] is its icon ([defaultToDoIcon] by default), and [color] its
+  ///   colour, a colour of the planner and a tint ([defaultToDoColor] by
+  ///   default).
+  ///
+  /// **No one else is in a to-do.** The create names no organisers,
+  /// participants, courses or calendars; the planner makes the
+  /// authenticated user its only organiser, and its answer has no
+  /// participants, calendars, extra participants or privacy, unlike an
+  /// appointment ([planMeeting]) (seen live, 2026-12-08). Whether another
+  /// account can see the to-do in the user's planner was not tried.
+  ///
+  /// Sends `POST planned-to-dos/` with the body the planner's web client
+  /// builds for a new to-do: no organisers, participants or courses, the
+  /// period (without a deadline), the name, the public info, the icon, the
+  /// colour, and no weblinks or reservations (tried live, 2026-12-08, in the
+  /// developer's own planner, timed and for a whole day: the planner
+  /// answered `201` with the to-do, and the own planner listed it at once).
+  /// A to-do linked to a lesson or assignment (the web client's to-do of an
+  /// element, `linkedPlannedElement`) is not made. The create is sent
+  /// **once**, never again after logging in again: a second one would add a
+  /// second to-do. When the planner's answer is not a to-do of the
+  /// authenticated user with [name], in the period asked for (or no usable
+  /// answer comes in), this throws a [SmartschoolPlannerSaveUnconfirmedError]:
+  /// look for the to-do with [getToDos] before trying again; **calling this
+  /// again adds another to-do** when the first one was made.
+  ///
+  /// The to-do is marked done with [resolveToDo] and not done again with
+  /// [unresolveToDo], renamed with [renameElement], its info changed with
+  /// [changePublicInfo], and moved to the planner's trash with [trashToDo].
+  /// Not covered: rescheduling it, its icon and colour once made, pinning
+  /// it, reminders, attachments, weblinks and reservations, a to-do linked
+  /// to another element, and the user's colour of all to-do's (the web
+  /// client's `planned-to-dos/change-user-color` and
+  /// `user-settings/save/todo`, which change the user's settings).
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [name] or
+  /// [icon] is empty, [color] is not a colour and a tint (`tangerine-500`),
+  /// [to] is not after [from], or, with [wholeDay], the day of [to] is
+  /// before that of [from].
+  Future<PlannedElementDetail> addToDo({
+    required String name,
+    required DateTime from,
+    DateTime? to,
+    bool wholeDay = false,
+    String publicInfo = '',
+    String icon = defaultToDoIcon,
+    String color = defaultToDoColor,
+  }) async {
+    const operation = 'addToDo';
+    final title = name.trim();
+    if (title.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'is empty');
+    }
+    if (icon.trim().isEmpty) {
+      throw ArgumentError.value(icon, 'icon', 'is empty');
+    }
+    if (!_colorTint.hasMatch(color)) {
+      throw ArgumentError.value(
+        color,
+        'color',
+        'is not a colour of the planner and a tint, such as tangerine-500',
+      );
+    }
+    final period = _OwnPeriod.checked(
+      from,
+      to ?? (wholeDay ? from : from.add(defaultToDoDuration)),
+      wholeDay: wholeDay,
+    );
+    final me = await _ownUserId();
+    final what = 'to-do "$title" ${period.describe()}';
+    return _write(
+      operation,
+      path: '$_apiPath/${PlannedElementType.toDo.wireName}/',
+      ok: const {200, 201},
+      body: {
+        'organisers': const <String, Object>{},
+        'participants': {
+          'groups': const <Object>[],
+          'users': const <Object>[],
+          'userRoles': const <Object>[],
+        },
+        'courses': const <Object>[],
+        'period': period.toWire(),
+        'name': title,
+        'publicInfo': publicInfo,
+        'icon': icon,
+        'color': color,
+        'weblinks': const <Object>[],
+        'reservations': const <Object>[],
+      },
+      change: 'the creation of $what',
+      retryAfterLogin: false,
+      unconfirmed:
+          'It may or may not have been made: look for it among the own '
+          "to-do's (getToDos) before trying again; trying again adds another "
+          'to-do if it was made.',
+      problemOf: (answer) {
+        if (answer.type != PlannedElementType.toDo) {
+          return 'a ${answer.typeName} instead of a to-do';
+        }
+        if ((answer.name ?? '').trim() != title) {
+          return 'a to-do named "${answer.name ?? ''}" instead of "$title"';
+        }
+        final periodProblem = period.problemOf(answer);
+        if (periodProblem != null) return 'a to-do $periodProblem';
+        if (!_organisedBy(answer, me)) {
+          return 'a to-do that is not organised by $me';
+        }
+        return null;
+      },
+    );
+  }
+
+  /// Marks [toDo], an own to-do ([addToDo], [getToDos]), as done, as the
+  /// check mark of the planner's to-do column does, and returns it as the
+  /// planner holds it after the change ([PlannedElement.isResolved] `true`).
+  /// When it is done already, it sends nothing and returns it as read.
+  ///
+  /// Before it sends anything, it reads the to-do again (its detail) and
+  /// refuses with a [SmartschoolPlannerWriteRefusedError] one that is not
+  /// organised by the authenticated user
+  /// ([PlannerWriteRefusalReason.notOwn]) or that the planner does not let
+  /// the user mark (`canUserResolve`, [PlannerWriteRefusalReason.notAllowed]),
+  /// as the web client requires. A to-do that is gone (also one in the
+  /// trash) throws a [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-to-dos/{platformId}/{id}/resolve` without a body
+  /// (tried live, 2026-12-08: the planner answered `200` with the to-do,
+  /// `resolvedStatus` `resolved`). It sets a state (the planner answered a
+  /// second `unresolve` with `200` too), so it is retried once after
+  /// logging in again, as a read is. When the answer is not the to-do done
+  /// (or no usable answer comes in), this throws a
+  /// [SmartschoolPlannerSaveUnconfirmedError]: read the to-do again
+  /// ([getDetail]) before trying again.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [toDo] is not
+  /// a [PlannedElementType.toDo] (an assignment is marked done in the web
+  /// client too; that was not tried).
+  Future<PlannedElementDetail> resolveToDo(PlannedElement toDo) =>
+      _resolveToDo('resolveToDo', toDo, done: true);
+
+  /// Marks [toDo], an own to-do that is done, as not done again, and
+  /// returns it as the planner holds it after the change
+  /// ([PlannedElement.isResolved] `false`). When it is not done, it sends
+  /// nothing and returns it as read.
+  ///
+  /// Sends `POST planned-to-dos/{platformId}/{id}/unresolve` without a body
+  /// (tried live, 2026-12-08: answered `200` with the to-do, `resolvedStatus`
+  /// `unresolved`), after the checks of [resolveToDo]; it throws what
+  /// [resolveToDo] throws.
+  Future<PlannedElementDetail> unresolveToDo(PlannedElement toDo) =>
+      _resolveToDo('unresolveToDo', toDo, done: false);
+
+  /// Moves [toDo], an own to-do ([addToDo]), done or not, to the planner's
+  /// trash, as the planner's "delete" of a to-do does. Afterwards the
+  /// planner answers its detail with `404` and [getToDos] no longer lists it
+  /// (tried live, 2026-12-08, also on a done to-do). The planner keeps what
+  /// is in its trash for 30 days; the service does not read, restore or
+  /// empty the trash.
+  ///
+  /// Before it sends anything, it reads the to-do again (its detail) and
+  /// refuses one that is not the user's own
+  /// ([PlannerWriteRefusalReason.notOwn]) or that the planner does not let
+  /// the user trash (`canUserTrash`, [PlannerWriteRefusalReason.notAllowed]).
+  /// One that is gone (also one trashed already) throws a
+  /// [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-to-dos/{platformId}/{id}/trash` without a body
+  /// (answered `200` with `[]`), **once**: never again after logging in
+  /// again. It then reads the detail again and returns when the planner
+  /// answers it with `404`; else, or when the answer is not a list, this
+  /// throws a [SmartschoolPlannerSaveUnconfirmedError]: read it again
+  /// ([getDetail]) before trying again. The planner's `DELETE` (which
+  /// deletes for good) is never sent.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [toDo] is not
+  /// a [PlannedElementType.toDo].
+  Future<void> trashToDo(PlannedElement toDo) async {
+    const operation = 'trashToDo';
+    _checkToDo(toDo);
+    final me = await _ownUserId();
+    final current = await _detail(toDo.typeName, toDo.platformId, toDo.id);
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const ['canUserTrash']);
+    await _trash(operation, current, kind: 'to-do');
+  }
+
+  /// A colour of the planner and a tint, as an element's `color` holds it
+  /// (`tangerine-500`, `aqua-200`).
+  static final _colorTint = RegExp(r'^[A-Za-z]+-\d+$');
+
+  /// The `resolvedStatus` of a to-do that is done.
+  static const _resolved = 'resolved';
+
+  /// The `resolvedStatus` of a to-do that is not done.
+  static const _unresolved = 'unresolved';
+
+  /// Throws an [ArgumentError] unless [toDo] is a to-do.
+  static void _checkToDo(PlannedElement toDo) {
+    if (toDo.type == PlannedElementType.toDo) return;
+    throw ArgumentError.value(
+      toDo,
+      'toDo',
+      'is a ${toDo.typeName}, not a to-do (planned-to-dos)',
+    );
+  }
+
+  /// Marks [toDo] as done ([done]) or not done, for [resolveToDo] and
+  /// [unresolveToDo]: reads it again, checks it, and sends `resolve` or
+  /// `unresolve` unless it is in that state already.
+  Future<PlannedElementDetail> _resolveToDo(
+    String operation,
+    PlannedElement toDo, {
+    required bool done,
+  }) async {
+    _checkToDo(toDo);
+    final me = await _ownUserId();
+    final current = await _detail(toDo.typeName, toDo.platformId, toDo.id);
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const ['canUserResolve']);
+    if (current.isResolved == done) return current;
+    final status = done ? _resolved : _unresolved;
+    return _write(
+      operation,
+      path:
+          '$_apiPath/${Uri.encodeComponent(current.typeName)}/'
+          '${current.platformId}/${Uri.encodeComponent(current.id)}/'
+          '${done ? 'resolve' : 'unresolve'}',
+      body: null,
+      change: 'the mark of ${_describe(current)} as ${done ? '' : 'not '}done',
+      retryAfterLogin: true,
+      unconfirmed:
+          'It may or may not have been marked: read the to-do again '
+          '(getDetail) before trying again.',
+      problemOf: (answer) {
+        if (answer.id.toLowerCase() != current.id.toLowerCase()) {
+          return 'element ${answer.id}';
+        }
+        if (answer.isResolved != done) {
+          return 'a to-do whose resolvedStatus is '
+              '"${answer.resolvedStatus ?? 'none'}" instead of "$status"';
+        }
+        return null;
+      },
+    );
+  }
+
   /// Moves [current], an element read again and checked, to the planner's
   /// trash with `POST {plannedElementType}/{platformId}/{id}/trash`, sent
   /// once, and returns once its detail is gone (`404`). [kind] names the
@@ -2865,9 +3211,9 @@ class PlannerService {
     );
   }
 
-  /// Sends the write [body] to [path] (with [query]) and returns the element
-  /// of the planner's answer, which must have one of the HTTP statuses [ok],
-  /// once [problemOf] finds nothing wrong with it.
+  /// Sends the write [body] (none when `null`) to [path] (with [query]) and
+  /// returns the element of the planner's answer, which must have one of the
+  /// HTTP statuses [ok], once [problemOf] finds nothing wrong with it.
   ///
   /// A session that Smartschool refuses (an
   /// [SmartschoolAuthenticationError]) is thrown as it is: the write was not
@@ -2876,7 +3222,7 @@ class PlannerService {
   Future<PlannedElementDetail> _write(
     String operation, {
     required String path,
-    required Map<String, Object?> body,
+    required Map<String, Object?>? body,
     required String change,
     required bool retryAfterLogin,
     required String unconfirmed,
@@ -3596,7 +3942,8 @@ class PlannerService {
 
 /// The period of an own element as the caller asks for it (an appointment,
 /// [PlannerService.planMeeting] and [PlannerService.rescheduleMeeting],
-/// #266): from [from] to [to], or whole days with [wholeDay].
+/// #266; a to-do, [PlannerService.addToDo], #267): from [from] to [to], or
+/// whole days with [wholeDay].
 class _OwnPeriod {
   const _OwnPeriod._(this.from, this.to, this.wholeDay);
 
@@ -3656,7 +4003,8 @@ class _OwnPeriod {
   /// What is wrong with the period of [element] for this one, or `null`
   /// when it is this one: the same moments, or, for whole days, whole days
   /// from the same first to the same last day as the planner writes them
-  /// (it keeps a whole day at its own hours, `08:00` to `08:30` live).
+  /// (it keeps an appointment's whole day at its own hours, `08:00` to
+  /// `08:30` live, and a to-do's at `00:00:00` to `23:59:59`).
   String? problemOf(PlannedElement element) {
     final period = element.period;
     if (wholeDay) {

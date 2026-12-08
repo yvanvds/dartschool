@@ -156,10 +156,20 @@
 //   info, the reschedule (as far ahead) and the move to the trash of an
 //   appointment the run made (`planned-meetings/{platformId}/{id}/rename`,
 //   `change-public-info`, `reschedule`, `trash`), until Smartschool
-//   answered its trash. The live suite changes nothing else in the
-//   planner, whose POSTs also fill and clear lesson hours, add assignments,
-//   invite participants to an appointment and move a whole period to the
-//   trash;
+//   answered its trash; and, for the opt-in live test of #267, the create
+//   of an own to-do named after the run (`planned-to-dos/`,
+//   PlannerService.addToDo), without organisers, participants, courses,
+//   reservations or weblinks, over at most a week that starts at least
+//   minPlanAheadDays from today, at most maxPlannedToDos of them, and the
+//   mark as done and not done (no body), the rename (to a name after the
+//   run), the change of the public info and the move to the trash of a
+//   to-do the run made (`planned-to-dos/{platformId}/{id}/resolve`,
+//   `unresolve`, `rename`, `change-public-info`, `trash`), until Smartschool
+//   answered its trash: never its pin, its colour or the user's to-do
+//   settings (`change-user-color`, `user-settings/save/todo`). The live
+//   suite changes nothing else in the planner, whose POSTs also fill and
+//   clear lesson hours, add assignments, invite participants to an
+//   appointment and move a whole period to the trash;
 // - any POST to the goal selector (`/goal/`) but its naming of a selection
 //   of goals (`goal/selector/api/v1/leerplannen/{location}/{date}` with
 //   `"isView": true`, GoalService.resolve, #222), which only reads: never a
@@ -354,6 +364,8 @@ class LiveWireGuard extends Interceptor {
     this.minPlanAheadDays = 28,
     // The own appointment of planner_meeting_live_test.dart (#266).
     this.maxPlannedMeetings = 1,
+    // The own to-do of planner_todo_live_test.dart (#267).
+    this.maxPlannedToDos = 1,
     // The own mail group of my_groups_write_live_test.dart (#252).
     this.maxMyGroupCreates = 1,
     // The test pupil of the LVS writes, as the developer names it in the
@@ -394,12 +406,15 @@ class LiveWireGuard extends Interceptor {
 
   /// How many days from today a planned lesson cluster must start at least
   /// (#230): pupils see the moments of a planned cluster, so the run plans
-  /// in a week far ahead. An own appointment of the run starts as far ahead
-  /// (#266).
+  /// in a week far ahead. An own appointment (#266) and an own to-do (#267)
+  /// of the run start as far ahead.
   final int minPlanAheadDays;
 
   /// How many own appointments the run may plan at most (#266).
   final int maxPlannedMeetings;
+
+  /// How many own to-do's the run may add at most (#267).
+  final int maxPlannedToDos;
 
   /// How many own mail groups the run may make at most (#252).
   final int maxMyGroupCreates;
@@ -461,6 +476,9 @@ class LiveWireGuard extends Interceptor {
 
   /// How many creates of an own appointment it let out (#266).
   int plannedMeetings = 0;
+
+  /// How many creates of an own to-do it let out (#267).
+  int plannedToDos = 0;
 
   /// How many creates of an own mail group it let out (#252).
   int myGroupCreates = 0;
@@ -681,6 +699,14 @@ class LiveWireGuard extends Interceptor {
   /// The IDs of the own appointments the run made and did not move to the
   /// trash (#266).
   Set<String> get plannedMeetingsMade => Set.unmodifiable(_plannedMeetingsMade);
+
+  /// The own to-do's the run made, as Smartschool answered their creates,
+  /// and did not move to the trash yet (#267): their IDs, in lower case.
+  final Set<String> _plannedToDosMade = {};
+
+  /// The IDs of the own to-do's the run made and did not move to the trash
+  /// (#267).
+  Set<String> get plannedToDosMade => Set.unmodifiable(_plannedToDosMade);
 
   /// Smartschool's answers to the moves to the trash out of a box, by
   /// (message ID, box), as they came in.
@@ -1816,18 +1842,50 @@ class LiveWireGuard extends Interceptor {
     'privacy',
   };
 
-  /// The start of the name of the run's own appointment (#266).
+  /// The start of the name of the run's own appointment (#266) and of its
+  /// own to-do (#267).
   String get _meetingTagged => '$liveSubjectPrefix $runTag';
+
+  /// The own to-do's of the planner (#267).
+  static const _plannedToDos = '/planner/api/v1/planned-to-dos/';
+
+  /// A change of an own to-do: `{platformId}/{id}/{action}` after
+  /// [_plannedToDos], for the changes the live suite sends (#267).
+  static final _plannedToDoChange = RegExp(
+    r'^\d+/([^/]+)/(resolve|unresolve|rename|change-public-info|trash)$',
+  );
+
+  /// The keys of the create of an own to-do, as PlannerService.addToDo
+  /// sends it (#267).
+  static const _addToDoKeys = {
+    'organisers',
+    'participants',
+    'courses',
+    'period',
+    'name',
+    'publicInfo',
+    'icon',
+    'color',
+    'weblinks',
+    'reservations',
+  };
 
   /// Why the planner POST to [path] with the JSON body [data] may not go
   /// out, or `null`: the lookup, the list of planned lesson clusters, the
-  /// plan and trash of a planned lesson cluster of the run (#230), and the
-  /// create, changes and trash of the run's own appointment (#266).
+  /// plan and trash of a planned lesson cluster of the run (#230), the
+  /// create, changes and trash of the run's own appointment (#266), and
+  /// those of its own to-do (#267).
   String? _plannerRefusal(String path, Object? data) {
     if (_plannerReads.contains(path)) return null;
     if (path.startsWith(_plannedMeetings)) {
       return _meetingRefusal(
         path.substring(_plannedMeetings.length),
+        data is String ? _decoded(data) : data,
+      );
+    }
+    if (path.startsWith(_plannedToDos)) {
+      return _toDoRefusal(
+        path.substring(_plannedToDos.length),
         data is String ? _decoded(data) : data,
       );
     }
@@ -1858,7 +1916,8 @@ class LiveWireGuard extends Interceptor {
         'planner POST but the lookup of a calendar by ID, '
         'quick-search/planner/start (#127), the list, plan and trash of '
         'a planned lesson cluster of the run (#230), and the create, '
-        'changes and trash of its own appointment (#266)';
+        'changes and trash of its own appointment (#266) and of its own '
+        'to-do (#267)';
   }
 
   /// Why the POST to `planned-meetings/{rest}` with the JSON body [data]
@@ -1962,10 +2021,10 @@ class LiveWireGuard extends Interceptor {
     return null;
   }
 
-  /// Why [period], of the run's own appointment, may not go out, or `null`
-  /// (#266): it starts at least minPlanAheadDays from today and lasts at
-  /// most a week.
-  String? _meetingPeriodRefusal(Object? period) {
+  /// Why [period], of the run's own appointment (#266) or, as [kind] says,
+  /// to-do (#267), may not go out, or `null`: it starts at least
+  /// minPlanAheadDays from today and lasts at most a week.
+  String? _meetingPeriodRefusal(Object? period, {String kind = 'appointment'}) {
     DateTime? moment(Object? text) =>
         text is String ? DateTime.tryParse(text)?.toLocal() : null;
     final from = period is Map ? moment(period['dateTimeFrom']) : null;
@@ -1976,15 +2035,88 @@ class LiveWireGuard extends Interceptor {
         to == null ||
         to.isBefore(from) ||
         to.difference(from) > const Duration(days: 7)) {
-      return 'it puts the run\'s appointment in another period than at most '
-          'a week';
+      return 'it puts the run\'s $kind in another period than at most a '
+          'week';
     }
     final now = DateTime.now();
     final earliest = DateTime(now.year, now.month, now.day + minPlanAheadDays);
     if (from.isBefore(earliest)) {
-      return 'it puts the run\'s appointment sooner than $minPlanAheadDays '
-          'days from today';
+      return 'it puts the run\'s $kind sooner than $minPlanAheadDays days '
+          'from today';
     }
+    return null;
+  }
+
+  /// Why the POST to `planned-to-dos/{rest}` with the JSON body [data] may
+  /// not go out, or `null` (#267): the create of the run's to-do, and its
+  /// mark as done and not done, rename, public info and trash.
+  String? _toDoRefusal(String rest, Object? data) {
+    if (rest.isEmpty) return _addToDoRefusal(data);
+    final change = _plannedToDoChange.firstMatch(rest);
+    if (change == null) {
+      return 'it sends planned-to-dos/$rest: the live suite changes a to-do '
+          'only by its mark as done and not done, rename, public info and '
+          'trash (never its pin, its colour or the user\'s to-do settings)';
+    }
+    final id = change.group(1)!;
+    if (!_plannedToDosMade.contains(id.toLowerCase())) {
+      return 'it changes to-do $id, which this run did not make (or trashed '
+          'already)';
+    }
+    Object? only(String key) =>
+        data is Map && data.length == 1 ? data[key] : null;
+    switch (change.group(2)) {
+      case 'rename':
+        final name = only('newName');
+        return name is String && name.startsWith(_meetingTagged)
+            ? null
+            : 'it renames the run\'s to-do to a name that does not start '
+                  'with "$_meetingTagged"';
+      case 'change-public-info':
+        return only('newInfo') is String
+            ? null
+            : 'it changes the public info of the run\'s to-do with more than '
+                  'a new info';
+      default:
+        // resolve, unresolve and trash.
+        return data is Map && data.isNotEmpty ? 'it carries a body' : null;
+    }
+  }
+
+  /// Why the create of an own to-do with the JSON body [data] may not go
+  /// out, or `null` (#267).
+  String? _addToDoRefusal(Object? data) {
+    if (data is! Map) return 'it carries no JSON body';
+    if (!data.keys.every(_addToDoKeys.contains)) {
+      return 'it adds a to-do with more than PlannerService.addToDo sends';
+    }
+    final name = data['name'];
+    if (name is! String || !name.startsWith(_meetingTagged)) {
+      return 'it adds a to-do whose name does not start with '
+          '"$_meetingTagged"';
+    }
+    bool empty(Object? part) => switch (part) {
+      null => true,
+      List() => part.isEmpty,
+      Map() => part.values.every(empty),
+      _ => false,
+    };
+    if (![
+      'organisers',
+      'participants',
+      'courses',
+      'reservations',
+      'weblinks',
+    ].every((key) => empty(data[key]))) {
+      return 'it adds a to-do that names others than the own account '
+          '(organisers, participants, courses, reservations or weblinks)';
+    }
+    final period = _meetingPeriodRefusal(data['period'], kind: 'to-do');
+    if (period != null) return period;
+    if (plannedToDos >= maxPlannedToDos) {
+      return 'the run added $maxPlannedToDos to-do\'s already, its maximum';
+    }
+    plannedToDos++;
     return null;
   }
 
@@ -2076,7 +2208,7 @@ class LiveWireGuard extends Interceptor {
   /// Keeps what Smartschool's answer [body], with [status], to the planner
   /// request [options] says (#230): the planned lesson cluster a plan made
   /// (the `id` of its answer), and the one a trash moved to the trash; and
-  /// the same of the run's own appointment (#266).
+  /// the same of the run's own appointment (#266) and to-do (#267).
   void _recordPlannerAnswer(RequestOptions options, int status, String body) {
     if (status < 200 || status >= 300) return;
     if (options.method.toUpperCase() != 'POST') return;
@@ -2092,6 +2224,11 @@ class LiveWireGuard extends Interceptor {
       made = _plannedMeetingsMade;
       rest = path.substring(_plannedMeetings.length);
       final change = _plannedMeetingChange.firstMatch(rest);
+      trash = change?.group(2) == 'trash' ? change : null;
+    } else if (path.startsWith(_plannedToDos)) {
+      made = _plannedToDosMade;
+      rest = path.substring(_plannedToDos.length);
+      final change = _plannedToDoChange.firstMatch(rest);
       trash = change?.group(2) == 'trash' ? change : null;
     } else {
       return;

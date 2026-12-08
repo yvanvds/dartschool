@@ -323,9 +323,10 @@ String _parts(Object? value, String what) => [
 /// web client names them.
 ///
 /// Only [lesson], [assignment], [placeholder], [lessonCluster],
-/// [lessonClusterMoment] (#230) and [meeting] (#266) were seen on the live
-/// site; the others are the web client's constants. A type this library does
-/// not know is [other]; [PlannedElement.typeName] keeps its name.
+/// [lessonClusterMoment] (#230), [meeting] (#266) and [toDo] (#267) were
+/// seen on the live site; the others are the web client's constants. A type
+/// this library does not know is [other]; [PlannedElement.typeName] keeps
+/// its name.
 enum PlannedElementType {
   /// A lesson (`planned-lessons`): a "lesfiche" in a lesson hour.
   lesson('planned-lessons'),
@@ -338,7 +339,11 @@ enum PlannedElementType {
   /// hour, with the classes, the course and the room, but no name.
   placeholder('planned-placeholders'),
 
-  /// `planned-to-dos`.
+  /// An own to-do (`planned-to-dos`, "Eigen to-do" in the planner's `+`
+  /// menu, #267): a task of the user, on a date, which the planner's to-do
+  /// column shows; done or not ([PlannedElement.isResolved]). Only its
+  /// organiser, the user, is in it (`PlannerService.addToDo`,
+  /// `PlannerService.getToDos`).
   toDo('planned-to-dos'),
 
   /// `planned-school-activities`.
@@ -772,6 +777,10 @@ class PlannedElementCapabilities {
   /// `canUserDelete`.
   bool get canDelete => can('canUserDelete');
 
+  /// `canUserResolve`: for a to-do, whether it can be marked done and not
+  /// done (#267).
+  bool get canResolve => can('canUserResolve');
+
   @override
   String toString() =>
       'PlannedElementCapabilities('
@@ -1097,7 +1106,8 @@ class PlannedElement {
   /// The type of an assignment; `null` for other elements.
   final PlannerAssignmentType? assignmentType;
 
-  /// The status of an assignment (`unresolved`); `null` for other elements.
+  /// The status of an assignment or a to-do (`unresolved`, or `resolved` once
+  /// it is done); `null` for other elements. [isResolved] reads it.
   final String? resolvedStatus;
 
   /// Whether the element is pinned.
@@ -1259,6 +1269,13 @@ class PlannedElement {
       raw: Map.unmodifiable(json),
     );
   }
+
+  /// For a to-do ([PlannedElementType.toDo], #267) or an assignment: whether
+  /// it is done (`resolvedStatus` `resolved`, the check mark of the planner's
+  /// to-do column); `false` for another status (`unresolved`). `null` when
+  /// the planner gives the element no status, as for a lesson.
+  bool? get isResolved =>
+      resolvedStatus == null ? null : resolvedStatus == 'resolved';
 
   @override
   String toString() =>
@@ -1781,7 +1798,8 @@ enum PlannerWriteRefusalReason {
   /// `planLessonContent`, `replaceWithLessonContent`,
   /// `planLessonContentInto`, `renameElement`, `changePublicInfo`,
   /// `changePrivateInfo`, `clearLesson`, `trashAssignment`,
-  /// `trashPlannedLessonCluster`, `rescheduleMeeting` and `trashMeeting`.
+  /// `trashPlannedLessonCluster`, `rescheduleMeeting`, `trashMeeting`,
+  /// `resolveToDo`, `unresolveToDo` and `trashToDo`.
   notOwn,
 
   /// The planner's capabilities of the element do not allow the change. The
@@ -1790,10 +1808,11 @@ enum PlannerWriteRefusalReason {
   /// `planLessonContent`, `replaceWithLessonContent`,
   /// `planLessonContentInto`); `canUserEdit` and `canUserRename`,
   /// `canUserChangePublicInfo` or `canUserChangePrivateInfo` to edit (an
-  /// appointment has no `canUserChangePrivateInfo`); `canUserEdit` to clear
-  /// a lesson; `canUserEdit` and `canUserReschedule` to reschedule an
-  /// appointment; `canUserTrash` to move an assignment, a planned lesson
-  /// cluster or an appointment to the trash.
+  /// appointment and a to-do have no `canUserChangePrivateInfo`);
+  /// `canUserEdit` to clear a lesson; `canUserEdit` and `canUserReschedule`
+  /// to reschedule an appointment; `canUserResolve` to mark a to-do as done
+  /// or not done; `canUserTrash` to move an assignment, a planned lesson
+  /// cluster, an appointment or a to-do to the trash.
   notAllowed,
 
   /// The slot to fill (`planLesson`, `planLessonContent`) is no longer a

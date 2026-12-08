@@ -37,8 +37,11 @@ export '../models/planner_models.dart';
 /// lesson cluster of a teaching assignment for classes over a period
 /// ([planLessonCluster], linked to the cluster, #230), reads the planned
 /// clusters back ([getPlannedLessonClusters], [getPlannedLessonClustersOf])
-/// and moves one to the planner's trash ([trashPlannedLessonCluster]). See
-/// *Writes* below.
+/// and moves one to the planner's trash ([trashPlannedLessonCluster]); it
+/// adds an own appointment ("Afspraak", such as an exam supervision) to the
+/// user's own calendar ([planMeeting], #266), reschedules it
+/// ([rescheduleMeeting]) and moves it to the planner's trash
+/// ([trashMeeting]). See *Writes* below.
 ///
 /// For the planner's workload view ("werkbelasting") it reads the school's
 /// assignment types ([getAssignmentTypes]), the assignments of classes in a
@@ -111,8 +114,9 @@ export '../models/planner_models.dart';
 /// Only [planLesson], [planLessonContent], [replaceWithLessonContent],
 /// [planLessonContentInto], [clearLesson], [planAssignment],
 /// [trashAssignment], [renameElement], [changePublicInfo],
-/// [changePrivateInfo], [changeGoals], [planLessonCluster] and
-/// [trashPlannedLessonCluster] change the planner, each with one POST for
+/// [changePrivateInfo], [changeGoals], [planLessonCluster],
+/// [trashPlannedLessonCluster], [planMeeting], [rescheduleMeeting] and
+/// [trashMeeting] change the planner, each with one POST for
 /// one element ([planLessonContentInto]: one POST for all its hours);
 /// [saveAsLessonContent] adds a lesfiche to the Lesfiches library through
 /// the planner, with one POST, and leaves the lesson as it is:
@@ -158,6 +162,19 @@ export '../models/planner_models.dart';
 /// );
 /// await planner.renameElement(test, 'Test: lussen en functies');
 /// await planner.trashAssignment(test); // to the planner's trash
+///
+/// // An own appointment, in the own calendar only.
+/// final watch = await planner.planMeeting(
+///   name: 'Toezicht examens',
+///   from: DateTime(2027, 1, 18, 13, 40),
+///   to: DateTime(2027, 1, 18, 15, 20),
+/// );
+/// await planner.rescheduleMeeting(
+///   watch,
+///   from: DateTime(2027, 1, 19, 13, 40),
+///   to: DateTime(2027, 1, 19, 15, 20),
+/// );
+/// await planner.trashMeeting(watch); // to the planner's trash
 /// ```
 ///
 /// Each write that changes an element reads it again first and refuses,
@@ -166,14 +183,17 @@ export '../models/planner_models.dart';
 /// whose capabilities do not allow the change: a class calendar also shows
 /// the elements of colleagues, which the service never changes. A new
 /// assignment is organised by the authenticated user, of one of the school's
-/// assignment types. The fill of a slot, the clear of a lesson, the create
-/// of an assignment and its move to the trash are sent once, never again
-/// after logging in again; the edits, which set a value, are retried once
-/// after logging in again, as a read is. A write that went out without the
-/// planner's answer confirming it throws a
+/// assignment types. An appointment that reaches others (extra
+/// participants, other calendars) or repeats is not changed either. The
+/// fill of a slot, the clear of a lesson, the create of an assignment or an
+/// appointment and their move to the trash are sent once, never again
+/// after logging in again; the edits and the reschedule, which set a value,
+/// are retried once after logging in again, as a read is. A write that went
+/// out without the planner's answer confirming it throws a
 /// [SmartschoolPlannerSaveUnconfirmedError]. Of the planner's trash the
-/// service only uses the move of one own assignment ([trashAssignment]) or
-/// planned lesson cluster ([trashPlannedLessonCluster]); it
+/// service only uses the move of one own assignment ([trashAssignment]),
+/// planned lesson cluster ([trashPlannedLessonCluster]) or appointment
+/// ([trashMeeting]); it
 /// never uses its permanent delete
 /// (`DELETE {plannedElementType}/{platformId}/{id}`), its restore, or its
 /// bulk endpoints but `planned-elements/replace-with-lesson-content`
@@ -240,8 +260,9 @@ export '../models/planner_models.dart';
 ///   session, also after the client logged in again and retried the request
 ///   once; for the fill of a slot, the replace of a lesson, the plan of a
 ///   lesfiche into several hours, the save of a lesson as a lesfiche, the
-///   clear of a lesson, the create and trash of an assignment, and the plan
-///   and trash of a lesson cluster, which are not retried, at once. The request was
+///   clear of a lesson, the create and trash of an assignment, the plan
+///   and trash of a lesson cluster, and the create and trash of an
+///   appointment, which are not retried, at once. The request was
 ///   not carried out: call the method again, the client logs in before its
 ///   next request (#134).
 /// - Another [SmartschoolAuthenticationError]: logging in again for the
@@ -277,15 +298,19 @@ class PlannerService {
   /// `planned-lessons/{platformId}/{id}/change-goals` ([changeGoals]),
   /// `planned-lesson-clusters/` ([planLessonCluster]) and
   /// `planned-lesson-clusters/{platformId}/{id}/trash`
-  /// ([trashPlannedLessonCluster]); and `planned-lesson-clusters/list`
-  /// ([getPlannedLessonClusters]), which only reads. The
+  /// ([trashPlannedLessonCluster]), `planned-meetings/` ([planMeeting]),
+  /// `planned-meetings/{platformId}/{id}/reschedule` ([rescheduleMeeting])
+  /// and `planned-meetings/{platformId}/{id}/trash` ([trashMeeting]); and
+  /// `planned-lesson-clusters/list` ([getPlannedLessonClusters]), which only
+  /// reads. The
   /// planner also answers POSTs on it that change the planner or the user's
   /// settings and that the service never sends: the favourites of the search
   /// (`quick-search/planner/mark-as-favourite` and `discard-as-favourite`),
   /// the restore from the trash (`.../trash/restore`), an assignment's
   /// `announce` and `remove-announcement`, `update-in-source-module`,
-  /// `apply-curriculum-concordance`, `change-minidb-items`, the
-  /// other bulk endpoints (`planned-elements/trash`,
+  /// `apply-curriculum-concordance`, `change-minidb-items`, an appointment's
+  /// `change-privacy`, `change-extra-participants` (which invites) and
+  /// `change-locations`, the other bulk endpoints (`planned-elements/trash`,
   /// `planned-elements/delete`, `planned-elements/bulk/...`, the other
   /// `planned-elements/replace-with-...`), and
   /// `planned-elements/{calendarType}/{calendarId}/trash?from=&to=`, which
@@ -1303,14 +1328,14 @@ class PlannerService {
   }
 
   /// Renames [element], an element of the authenticated user's own planner
-  /// (a lesson or an assignment), to [newName], which goes out without the
-  /// white space around it. Returns the element as the planner holds it
-  /// after the change.
+  /// (a lesson, an assignment or an appointment), to [newName], which goes
+  /// out without the white space around it. Returns the element as the
+  /// planner holds it after the change.
   ///
   /// Sends `POST {plannedElementType}/{platformId}/{id}/rename` with
   /// `{"newName": newName}` (tried live on a lesson and on an assignment,
-  /// 2026-10-02). See [changePublicInfo] for the checks before it, and for
-  /// what this throws.
+  /// 2026-10-02, and on an appointment, 2026-12-08). See [changePublicInfo]
+  /// for the checks before it, and for what this throws.
   ///
   /// Throws an [ArgumentError], without sending anything, when [newName] is
   /// empty.
@@ -1339,18 +1364,28 @@ class PlannerService {
   /// way, at its own route), to [newInfo] (HTML, sent as given; `""` empties
   /// it). Returns the element as the planner holds it after the change.
   ///
+  /// An appointment ([PlannedElementType.meeting], [planMeeting]) has no
+  /// pupils: its public info is the one info its form shows, which those
+  /// who see the appointment read. The planner sets its
+  /// [PlannedElementDetail.info] to the same value (seen live, 2026-12-08),
+  /// and gives it no private info.
+  ///
   /// Before it sends anything, it reads the element again (its detail) and
   /// refuses with a [SmartschoolPlannerWriteRefusedError] an element that is
   /// not organised by the authenticated user (a class calendar also shows
   /// colleagues' elements), or whose capabilities do not allow the change
   /// (`canUserEdit` and `canUserChangePublicInfo`; for [renameElement]
-  /// `canUserRename`, for [changePrivateInfo] `canUserChangePrivateInfo`).
-  /// An element that is gone throws a
-  /// [SmartschoolPlannedElementNotFoundError]. When the element already has
-  /// that value, it sends nothing and returns the element as read.
+  /// `canUserRename`, for [changePrivateInfo] `canUserChangePrivateInfo`,
+  /// which an appointment does not have). It refuses an appointment that
+  /// reaches others or repeats as [rescheduleMeeting] does
+  /// ([PlannerWriteRefusalReason.sharedMeeting],
+  /// [PlannerWriteRefusalReason.recurring]). An element that is gone throws
+  /// a [SmartschoolPlannedElementNotFoundError]. When the element already
+  /// has that value, it sends nothing and returns the element as read.
   ///
   /// Sends `POST {plannedElementType}/{platformId}/{id}/change-public-info`
-  /// with `{"newInfo": newInfo}` (tried live on a lesson, 2026-10-02). The
+  /// with `{"newInfo": newInfo}` (tried live on a lesson, 2026-10-02, and on
+  /// an appointment, 2026-12-08). The
   /// change sets a value, so sending it again does not change the outcome:
   /// it is retried once after logging in again, as a read is. When the
   /// planner's answer is not the element with that value (or no usable
@@ -2189,6 +2224,350 @@ class PlannerService {
     await _trash(operation, current, kind: 'planned lesson cluster');
   }
 
+  // ---------------------------------------------------------------------------
+  // Writes: an appointment in the own planner
+  // ---------------------------------------------------------------------------
+
+  /// The icon [planMeeting] gives an appointment when the caller names none
+  /// (`businesspeople2`): the icon the planner's web client gives a new
+  /// appointment, which the create was tried with.
+  static const defaultMeetingIcon = 'businesspeople2';
+
+  /// Adds an own appointment ("Afspraak" in the planner's `+` menu, #266)
+  /// to the authenticated user's own calendar: anything that is not a
+  /// lesson and has no lesson hour, such as an exam supervision, a waiting
+  /// hour in the study room or a staff meeting. Returns the appointment: a
+  /// new element of type [PlannedElementType.meeting], organised by the
+  /// authenticated user, in the user's own calendar only, without extra
+  /// participants.
+  ///
+  /// - [name] goes out without the white space around it;
+  /// - [from] and [to] are its start and end, which go out as
+  ///   [formatDateTime] writes them; [to] must be after [from];
+  /// - with [wholeDay], only the dates of [from] and [to] count (in the
+  ///   local time of this machine): the appointment takes the whole days
+  ///   from the one to the other, and goes out from `00:00:00` of the first
+  ///   to `23:59:59` of the last. The planner keeps a whole day at its own
+  ///   hours (`08:00` to `08:30` in the tries live), so the
+  ///   [PlannedElement.period] of the answer has those, with
+  ///   [PlannerPeriod.wholeDay] set;
+  /// - [publicInfo] is its info (HTML, `""` for none, sent as given): an
+  ///   appointment has no pupils, and the planner sets its
+  ///   [PlannedElementDetail.info] to the same value;
+  /// - [private] makes it private (`privacy` `private`, the form's "Privé"):
+  ///   it hides the appointment from those who may see the user's calendar;
+  ///   by default it is `standard`, which they see, as any element of the
+  ///   user's planner. [PlannedElement.isPrivate] reads it back;
+  /// - [icon] is its icon ([defaultMeetingIcon] by default).
+  ///
+  /// Sends `POST planned-meetings/` with the body the planner's web client
+  /// builds for a new appointment (tried live, 2026-12-08, in the
+  /// developer's own planner: the planner answered `201` with the
+  /// appointment, and the own calendar listed it at once): no organisers
+  /// (the planner makes the authenticated user the organiser), no
+  /// participants, courses, repeat options, weblinks, locations or
+  /// reservations, the user's own calendar as its only calendar
+  /// (`{"type": "user", "userId"}`), no extra participants
+  /// (`{"users": []}`), the period, the name, the public info, the icon and
+  /// the privacy. The web client's `create-participants-for-user`, which it
+  /// reads first to fill in the extra participants (none for the own
+  /// calendar), is not needed. The create is sent **once**, never again
+  /// after logging in again: a second one would add a second appointment.
+  /// When the planner's answer is not an appointment of the authenticated
+  /// user with [name], in the period asked for, of that privacy (or no
+  /// usable answer comes in), this throws a
+  /// [SmartschoolPlannerSaveUnconfirmedError]: look for the appointment in
+  /// the own calendar ([getPlannedElements] of [ownCalendar] with
+  /// [PlannedElementType.meeting]) before trying again; **calling this
+  /// again adds another appointment** when the first one was made.
+  ///
+  /// The appointment is renamed with [renameElement], its info changed with
+  /// [changePublicInfo] (it has no private info), rescheduled with
+  /// [rescheduleMeeting] and moved to the planner's trash with
+  /// [trashMeeting]. Not covered: extra participants (the planner sends
+  /// them an invite), extra organisers, other calendars, locations and
+  /// reservations, repeating it, changing its privacy, online sessions,
+  /// reminders, attachments and weblinks.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [name] or
+  /// [icon] is empty, [to] is not after [from], or, with [wholeDay], the
+  /// day of [to] is before that of [from].
+  Future<PlannedElementDetail> planMeeting({
+    required String name,
+    required DateTime from,
+    required DateTime to,
+    bool wholeDay = false,
+    String publicInfo = '',
+    bool private = false,
+    String icon = defaultMeetingIcon,
+  }) async {
+    const operation = 'planMeeting';
+    final title = name.trim();
+    if (title.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'is empty');
+    }
+    if (icon.trim().isEmpty) {
+      throw ArgumentError.value(icon, 'icon', 'is empty');
+    }
+    final period = _OwnPeriod.checked(from, to, wholeDay: wholeDay);
+    final me = await _ownUserId();
+    final privacy = private ? _privatePrivacy : _standardPrivacy;
+    final what = '$privacy appointment "$title" ${period.describe()}';
+    return _write(
+      operation,
+      path: '$_apiPath/${PlannedElementType.meeting.wireName}/',
+      ok: const {200, 201},
+      body: {
+        'organisers': const <String, Object>{},
+        'participants': {
+          'groups': const <Object>[],
+          'users': const <Object>[],
+          'userRoles': const <Object>[],
+        },
+        'courses': const <Object>[],
+        'period': period.toWire(),
+        'repeatOptions': const <String, Object>{},
+        'name': title,
+        'publicInfo': publicInfo,
+        'icon': icon,
+        'weblinks': const <Object>[],
+        'locations': const <Object>[],
+        'reservations': const <Object>[],
+        'calendars': [
+          {'type': PlannerCalendarType.user.wireName, 'userId': me},
+        ],
+        'extraParticipants': {'users': const <Object>[]},
+        'privacy': privacy,
+      },
+      change: 'the creation of $what',
+      retryAfterLogin: false,
+      unconfirmed:
+          'It may or may not have been made: look for it in the own calendar '
+          '(getPlannedElements of ownCalendar with PlannedElementType.meeting) '
+          'before trying again; trying again adds another appointment if it '
+          'was made.',
+      problemOf: (answer) {
+        if (answer.type != PlannedElementType.meeting) {
+          return 'a ${answer.typeName} instead of an appointment';
+        }
+        if ((answer.name ?? '').trim() != title) {
+          return 'an appointment named "${answer.name ?? ''}" instead of '
+              '"$title"';
+        }
+        final periodProblem = period.problemOf(answer);
+        if (periodProblem != null) return 'an appointment $periodProblem';
+        if (answer.isPrivate != private) {
+          return 'an appointment of privacy '
+              '"${answer.raw['privacy'] ?? 'none'}" instead of "$privacy"';
+        }
+        if (!_organisedBy(answer, me)) {
+          return 'an appointment that is not organised by $me';
+        }
+        return null;
+      },
+    );
+  }
+
+  /// Moves [meeting], an own appointment ([planMeeting]), to the period from
+  /// [from] to [to], or to whole days with [wholeDay], as [planMeeting]
+  /// takes them, and returns it as the planner holds it after the change.
+  /// When it is in that period already, it sends nothing and returns it as
+  /// read.
+  ///
+  /// Before it sends anything, it reads the appointment again (its detail)
+  /// and refuses with a [SmartschoolPlannerWriteRefusedError]:
+  /// - one that is not organised by the authenticated user
+  ///   ([PlannerWriteRefusalReason.notOwn]);
+  /// - one whose capabilities do not allow it (`canUserEdit` and
+  ///   `canUserReschedule`, [PlannerWriteRefusalReason.notAllowed]);
+  /// - one that reaches others than the authenticated user: extra
+  ///   participants or invite statuses, extra organisers besides the user,
+  ///   or another calendar than the user's own
+  ///   ([PlannerWriteRefusalReason.sharedMeeting]): the change may reach
+  ///   them (an invite, a notice), and was not tried;
+  /// - one that repeats ([PlannerWriteRefusalReason.recurring]): the web
+  ///   client asks whether a change is for one occurrence, the following
+  ///   ones or all of them, which was not tried.
+  ///
+  /// An appointment that is gone (also one in the trash) throws a
+  /// [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-meetings/{platformId}/{id}/reschedule` with
+  /// `{"period": {"dateTimeFrom", "dateTimeTo", "wholeDay"}}` (tried live,
+  /// 2026-12-08: to other hours, to a whole day and to two whole days; the
+  /// planner answered `200` with the appointment). The change sets a value,
+  /// so it is retried once after logging in again, as a read is. When the
+  /// answer is not the appointment in the period asked for (or no usable
+  /// answer comes in), this throws a [SmartschoolPlannerSaveUnconfirmedError]:
+  /// read the appointment again ([getDetail]) before trying again.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [meeting] is
+  /// not a [PlannedElementType.meeting], or for a period [planMeeting]
+  /// refuses.
+  Future<PlannedElementDetail> rescheduleMeeting(
+    PlannedElement meeting, {
+    required DateTime from,
+    required DateTime to,
+    bool wholeDay = false,
+  }) async {
+    const operation = 'rescheduleMeeting';
+    _checkMeeting(meeting);
+    final period = _OwnPeriod.checked(from, to, wholeDay: wholeDay);
+    final me = await _ownUserId();
+    final current = await _detail(
+      meeting.typeName,
+      meeting.platformId,
+      meeting.id,
+    );
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const [
+      'canUserEdit',
+      'canUserReschedule',
+    ]);
+    _refuseUnlessOwnMeeting(operation, current, me);
+    if (period.problemOf(current) == null) return current;
+    final what = _describe(current);
+    return _write(
+      operation,
+      path:
+          '$_apiPath/${Uri.encodeComponent(current.typeName)}/'
+          '${current.platformId}/${Uri.encodeComponent(current.id)}/'
+          'reschedule',
+      body: {'period': period.toWire()},
+      change: 'the reschedule of $what ${period.describe()}',
+      retryAfterLogin: true,
+      unconfirmed:
+          'It may or may not have been rescheduled: read the appointment '
+          'again (getDetail) before trying again.',
+      problemOf: (answer) {
+        if (answer.id.toLowerCase() != current.id.toLowerCase()) {
+          return 'element ${answer.id}';
+        }
+        final problem = period.problemOf(answer);
+        return problem == null ? null : 'an appointment $problem';
+      },
+    );
+  }
+
+  /// Moves [meeting], an own appointment ([planMeeting]), to the planner's
+  /// trash, as the planner's "delete" of one appointment does. Afterwards
+  /// the planner answers its detail with `404` and the own calendar no
+  /// longer lists it (tried live, 2026-12-08). The planner keeps what is in
+  /// its trash for 30 days; the service does not read, restore or empty the
+  /// trash.
+  ///
+  /// Before it sends anything, it reads the appointment again (its detail)
+  /// and refuses it as [rescheduleMeeting] does, but with `canUserTrash` as
+  /// the capability it needs: one that is not the user's own, that the
+  /// planner does not let the user trash, that reaches others (whom the
+  /// trash may notify) or that repeats. One that is gone (also one trashed
+  /// already) throws a [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-meetings/{platformId}/{id}/trash` without a body
+  /// (answered `200` with `[]`), **once**: never again after logging in
+  /// again. It then reads the detail again and returns when the planner
+  /// answers it with `404`; else, or when the answer is not a list, this
+  /// throws a [SmartschoolPlannerSaveUnconfirmedError]: read it again
+  /// ([getDetail]) before trying again. The planner's `DELETE` (which
+  /// deletes for good) is never sent.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [meeting] is
+  /// not a [PlannedElementType.meeting].
+  Future<void> trashMeeting(PlannedElement meeting) async {
+    const operation = 'trashMeeting';
+    _checkMeeting(meeting);
+    final me = await _ownUserId();
+    final current = await _detail(
+      meeting.typeName,
+      meeting.platformId,
+      meeting.id,
+    );
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const ['canUserTrash']);
+    _refuseUnlessOwnMeeting(operation, current, me);
+    await _trash(operation, current, kind: 'appointment');
+  }
+
+  /// The privacy of an appointment that those who may see the user's
+  /// calendar see (the planner's default).
+  static const _standardPrivacy = 'standard';
+
+  /// The privacy of an appointment that those who may see the user's
+  /// calendar do not see (the form's "Privé").
+  static const _privatePrivacy = 'private';
+
+  /// Throws an [ArgumentError] unless [meeting] is an appointment.
+  static void _checkMeeting(PlannedElement meeting) {
+    if (meeting.type == PlannedElementType.meeting) return;
+    throw ArgumentError.value(
+      meeting,
+      'meeting',
+      'is a ${meeting.typeName}, not an appointment (planned-meetings)',
+    );
+  }
+
+  /// Refuses [meeting], an appointment of the authenticated user [me] read
+  /// again, when it reaches others than [me] or repeats (#266): the change
+  /// of such an appointment was not tried.
+  static void _refuseUnlessOwnMeeting(
+    String operation,
+    PlannedElementDetail meeting,
+    String me,
+  ) {
+    final raw = meeting.raw;
+    final calendars = raw['calendars'];
+    final shared = [
+      if (_namesOthers(raw['extraParticipants'], me)) 'extra participants',
+      if (_namesOthers(raw['inviteStatuses'], me)) 'invite statuses',
+      if (_namesOthers(raw['extraOrganisers'], me)) 'other organisers',
+      if (calendars != null &&
+          (calendars is! List ||
+              calendars.any(
+                (calendar) =>
+                    calendar is! Map ||
+                    calendar['type'] != PlannerCalendarType.user.wireName ||
+                    calendar['userId'] != me,
+              )))
+        'other calendars than your own',
+    ];
+    if (shared.isNotEmpty) {
+      throw SmartschoolPlannerWriteRefusedError(
+        '$operation: ${_describe(meeting)} reaches others than you '
+        '(${shared.join(', ')}): a change of it may reach them, and was not '
+        'tried. Nothing was sent.',
+        reason: PlannerWriteRefusalReason.sharedMeeting,
+        element: meeting,
+      );
+    }
+    final repeats = [raw['repeatOptions'], raw['recurrence']].any(
+      (part) => switch (part) {
+        null => false,
+        Map() => part.values.any((value) => value != null),
+        List() => part.isNotEmpty,
+        _ => true,
+      },
+    );
+    if (repeats) {
+      throw SmartschoolPlannerWriteRefusedError(
+        '$operation: ${_describe(meeting)} repeats: a change of a repeated '
+        'appointment was not tried. Nothing was sent.',
+        reason: PlannerWriteRefusalReason.recurring,
+        element: meeting,
+      );
+    }
+  }
+
+  /// Whether [part] of an appointment, a list of users or a map of such
+  /// lists (`{"users": [...], "groups": [...]}`), names anyone but [me]: a
+  /// user with another ID, a group, or anything in a shape the service
+  /// does not know.
+  static bool _namesOthers(Object? part, String me) => switch (part) {
+    null => false,
+    List() => part.any((item) => (item is Map ? item['id'] : item) != me),
+    Map() => part.values.any((value) => _namesOthers(value, me)),
+    _ => true,
+  };
+
   /// Moves [current], an element read again and checked, to the planner's
   /// trash with `POST {plannedElementType}/{platformId}/{id}/trash`, sent
   /// once, and returns once its detail is gone (`404`). [kind] names the
@@ -2437,7 +2816,8 @@ class PlannerService {
   /// [capability]. Sends nothing when [valueOf] the element read is [value]
   /// already, and confirms the change by [valueOf] the answer, both as
   /// [same] compares them (`==` by default; [sameInfo] for an info). Retried
-  /// once after logging in again: the change sets a value.
+  /// once after logging in again: the change sets a value. An appointment
+  /// must also reach no one else and not repeat ([_refuseUnlessOwnMeeting]).
   Future<PlannedElementDetail> _edit(
     String operation,
     PlannedElement element, {
@@ -2457,6 +2837,9 @@ class PlannerService {
     );
     _refuseUnlessOwn(operation, current, me);
     _refuseUnlessCapable(operation, current, ['canUserEdit', capability]);
+    if (current.type == PlannedElementType.meeting) {
+      _refuseUnlessOwnMeeting(operation, current, me);
+    }
     if (same(valueOf(current), value)) return current;
     final what = _describe(current);
     return _write(
@@ -3208,5 +3591,92 @@ class PlannerService {
   static String _preview(String body, {int max = 160}) {
     final flat = body.replaceAll(RegExp(r'\s+'), ' ').trim();
     return flat.length <= max ? flat : '${flat.substring(0, max)}…';
+  }
+}
+
+/// The period of an own element as the caller asks for it (an appointment,
+/// [PlannerService.planMeeting] and [PlannerService.rescheduleMeeting],
+/// #266): from [from] to [to], or whole days with [wholeDay].
+class _OwnPeriod {
+  const _OwnPeriod._(this.from, this.to, this.wholeDay);
+
+  /// The period from [from] to [to], checked: [to] after [from]; with
+  /// [wholeDay], the days of [from] and [to] (in local time), from `00:00:00`
+  /// of the first to `23:59:59` of the last, the last not before the first.
+  /// Throws an [ArgumentError] for another one.
+  factory _OwnPeriod.checked(
+    DateTime from,
+    DateTime to, {
+    required bool wholeDay,
+  }) {
+    if (!wholeDay) {
+      if (!to.isAfter(from)) {
+        throw ArgumentError.value(to, 'to', 'is not after from ($from)');
+      }
+      return _OwnPeriod._(from, to, false);
+    }
+    final first = DateTime(from.year, from.month, from.day);
+    final last = DateTime(to.year, to.month, to.day);
+    if (last.isBefore(first)) {
+      throw ArgumentError.value(to, 'to', 'is a day before from ($from)');
+    }
+    return _OwnPeriod._(
+      first,
+      DateTime(last.year, last.month, last.day, 23, 59, 59),
+      true,
+    );
+  }
+
+  final DateTime from;
+  final DateTime to;
+  final bool wholeDay;
+
+  /// The first day, as the planner writes a day (`2027-05-12`).
+  String get firstDay => PlannerService.formatDate(from);
+
+  /// The last day, as the planner writes a day.
+  String get lastDay => PlannerService.formatDate(to);
+
+  /// The period as a write sends it: `{"dateTimeFrom", "dateTimeTo",
+  /// "wholeDay"}`, as [PlannerService.formatDateTime] writes the times.
+  Map<String, Object?> toWire() => {
+    'dateTimeFrom': PlannerService.formatDateTime(from),
+    'dateTimeTo': PlannerService.formatDateTime(to),
+    'wholeDay': wholeDay,
+  };
+
+  /// The period for a message.
+  String describe() => wholeDay
+      ? firstDay == lastDay
+            ? 'on $firstDay (whole day)'
+            : 'from $firstDay to $lastDay (whole days)'
+      : 'from ${PlannerService.formatDateTime(from)} to '
+            '${PlannerService.formatDateTime(to)}';
+
+  /// What is wrong with the period of [element] for this one, or `null`
+  /// when it is this one: the same moments, or, for whole days, whole days
+  /// from the same first to the same last day as the planner writes them
+  /// (it keeps a whole day at its own hours, `08:00` to `08:30` live).
+  String? problemOf(PlannedElement element) {
+    final period = element.period;
+    if (wholeDay) {
+      if (!period.wholeDay) {
+        return 'from ${period.from} to ${period.to}, not whole days';
+      }
+      final answerFrom = PlannerService._periodDay(element, 'dateTimeFrom');
+      final answerTo = PlannerService._periodDay(element, 'dateTimeTo');
+      if (answerFrom != firstDay || answerTo != lastDay) {
+        return 'over the whole days from $answerFrom to $answerTo';
+      }
+      return null;
+    }
+    if (period.wholeDay) {
+      return 'over whole days (${period.from} - ${period.to})';
+    }
+    if (!period.from.isAtSameMomentAs(from) ||
+        !period.to.isAtSameMomentAs(to)) {
+      return 'from ${period.from} to ${period.to}';
+    }
+    return null;
   }
 }

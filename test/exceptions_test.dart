@@ -1138,7 +1138,8 @@ void main() {
     });
 
     test('PlannerWriteRefusalReason has the reasons of the issue (#100), '
-        'and the unknown lesson cluster of #230', () {
+        'the unknown lesson cluster of #230, and the shared and repeated '
+        'appointments of #266', () {
       expect(PlannerWriteRefusalReason.values.map((r) => r.name), [
         'notOwn',
         'notAllowed',
@@ -1151,6 +1152,8 @@ void main() {
         'unknownAssignmentType',
         'linkedEvaluation',
         'unknownLessonCluster',
+        'sharedMeeting',
+        'recurring',
       ]);
     });
 

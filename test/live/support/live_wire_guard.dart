@@ -146,9 +146,20 @@
 //   minPlanAheadDays from today, not across courses, without users, at most
 //   maxPlannedLessonClusters of them, and the move to the trash of a
 //   planned cluster the run made (`planned-lesson-clusters/{platformId}/
-//   {id}/trash`), until Smartschool answered it. The live suite changes
-//   nothing else in the planner, whose POSTs also fill and clear lesson
-//   hours, add assignments and move a whole period to the trash;
+//   {id}/trash`), until Smartschool answered it; and, for the opt-in live
+//   test of #266, the create of a private appointment named after the run
+//   (`planned-meetings/`, PlannerService.planMeeting) in the own calendar
+//   only, without participants, organisers, courses, locations,
+//   reservations, weblinks or repeats, over at most a week that starts at
+//   least minPlanAheadDays from today, at most maxPlannedMeetings of them,
+//   and the rename (to a name after the run), the change of the public
+//   info, the reschedule (as far ahead) and the move to the trash of an
+//   appointment the run made (`planned-meetings/{platformId}/{id}/rename`,
+//   `change-public-info`, `reschedule`, `trash`), until Smartschool
+//   answered its trash. The live suite changes nothing else in the
+//   planner, whose POSTs also fill and clear lesson hours, add assignments,
+//   invite participants to an appointment and move a whole period to the
+//   trash;
 // - any POST to the goal selector (`/goal/`) but its naming of a selection
 //   of goals (`goal/selector/api/v1/leerplannen/{location}/{date}` with
 //   `"isView": true`, GoalService.resolve, #222), which only reads: never a
@@ -341,6 +352,8 @@ class LiveWireGuard extends Interceptor {
     // The planned cluster of planner_lesson_cluster_live_test.dart (#230).
     this.maxPlannedLessonClusters = 1,
     this.minPlanAheadDays = 28,
+    // The own appointment of planner_meeting_live_test.dart (#266).
+    this.maxPlannedMeetings = 1,
     // The own mail group of my_groups_write_live_test.dart (#252).
     this.maxMyGroupCreates = 1,
     // The test pupil of the LVS writes, as the developer names it in the
@@ -381,8 +394,12 @@ class LiveWireGuard extends Interceptor {
 
   /// How many days from today a planned lesson cluster must start at least
   /// (#230): pupils see the moments of a planned cluster, so the run plans
-  /// in a week far ahead.
+  /// in a week far ahead. An own appointment of the run starts as far ahead
+  /// (#266).
   final int minPlanAheadDays;
+
+  /// How many own appointments the run may plan at most (#266).
+  final int maxPlannedMeetings;
 
   /// How many own mail groups the run may make at most (#252).
   final int maxMyGroupCreates;
@@ -441,6 +458,9 @@ class LiveWireGuard extends Interceptor {
 
   /// How many plans of a lesson cluster it let out (#230).
   int plannedLessonClusters = 0;
+
+  /// How many creates of an own appointment it let out (#266).
+  int plannedMeetings = 0;
 
   /// How many creates of an own mail group it let out (#252).
   int myGroupCreates = 0;
@@ -652,6 +672,15 @@ class LiveWireGuard extends Interceptor {
   /// to the trash (#230).
   Set<String> get plannedLessonClustersMade =>
       Set.unmodifiable(_plannedLessonClustersMade);
+
+  /// The own appointments the run made, as Smartschool answered their
+  /// creates, and did not move to the trash yet (#266): their IDs, in lower
+  /// case.
+  final Set<String> _plannedMeetingsMade = {};
+
+  /// The IDs of the own appointments the run made and did not move to the
+  /// trash (#266).
+  Set<String> get plannedMeetingsMade => Set.unmodifiable(_plannedMeetingsMade);
 
   /// Smartschool's answers to the moves to the trash out of a box, by
   /// (message ID, box), as they came in.
@@ -1759,11 +1788,49 @@ class LiveWireGuard extends Interceptor {
   /// A day as the planner takes a whole-day period: `yyyy-MM-dd`.
   static final _plannerDay = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
 
+  /// The own appointments of the planner (#266).
+  static const _plannedMeetings = '/planner/api/v1/planned-meetings/';
+
+  /// A change of an own appointment: `{platformId}/{id}/{action}` after
+  /// [_plannedMeetings], for the changes the live suite sends (#266).
+  static final _plannedMeetingChange = RegExp(
+    r'^\d+/([^/]+)/(rename|change-public-info|reschedule|trash)$',
+  );
+
+  /// The keys of the create of an own appointment, as
+  /// PlannerService.planMeeting sends it (#266).
+  static const _planMeetingKeys = {
+    'organisers',
+    'participants',
+    'courses',
+    'period',
+    'repeatOptions',
+    'name',
+    'publicInfo',
+    'icon',
+    'weblinks',
+    'locations',
+    'reservations',
+    'calendars',
+    'extraParticipants',
+    'privacy',
+  };
+
+  /// The start of the name of the run's own appointment (#266).
+  String get _meetingTagged => '$liveSubjectPrefix $runTag';
+
   /// Why the planner POST to [path] with the JSON body [data] may not go
-  /// out, or `null`: the lookup, the list of planned lesson clusters, and
-  /// the plan and trash of a planned lesson cluster of the run (#230).
+  /// out, or `null`: the lookup, the list of planned lesson clusters, the
+  /// plan and trash of a planned lesson cluster of the run (#230), and the
+  /// create, changes and trash of the run's own appointment (#266).
   String? _plannerRefusal(String path, Object? data) {
     if (_plannerReads.contains(path)) return null;
+    if (path.startsWith(_plannedMeetings)) {
+      return _meetingRefusal(
+        path.substring(_plannedMeetings.length),
+        data is String ? _decoded(data) : data,
+      );
+    }
     if (path.startsWith(_plannedClusters)) {
       final rest = path.substring(_plannedClusters.length);
       if (rest == 'list') {
@@ -1789,8 +1856,136 @@ class LiveWireGuard extends Interceptor {
     }
     return 'the live suite changes nothing in the planner: it sends no '
         'planner POST but the lookup of a calendar by ID, '
-        'quick-search/planner/start (#127), and the list, plan and trash of '
-        'a planned lesson cluster of the run (#230)';
+        'quick-search/planner/start (#127), the list, plan and trash of '
+        'a planned lesson cluster of the run (#230), and the create, '
+        'changes and trash of its own appointment (#266)';
+  }
+
+  /// Why the POST to `planned-meetings/{rest}` with the JSON body [data]
+  /// may not go out, or `null` (#266): the create of the run's appointment,
+  /// and its rename, public info, reschedule and trash.
+  String? _meetingRefusal(String rest, Object? data) {
+    if (rest.isEmpty) return _planMeetingRefusal(data);
+    final change = _plannedMeetingChange.firstMatch(rest);
+    if (change == null) {
+      return 'it sends planned-meetings/$rest: the live suite changes an '
+          'appointment only by its rename, public info, reschedule and trash '
+          '(never its privacy, participants, locations or calendars)';
+    }
+    final id = change.group(1)!;
+    if (!_plannedMeetingsMade.contains(id.toLowerCase())) {
+      return 'it changes appointment $id, which this run did not make (or '
+          'trashed already)';
+    }
+    Object? only(String key) =>
+        data is Map && data.length == 1 ? data[key] : null;
+    switch (change.group(2)) {
+      case 'trash':
+        return data is Map && data.isNotEmpty ? 'it carries a body' : null;
+      case 'rename':
+        final name = only('newName');
+        return name is String && name.startsWith(_meetingTagged)
+            ? null
+            : 'it renames the run\'s appointment to a name that does not '
+                  'start with "$_meetingTagged"';
+      case 'change-public-info':
+        return only('newInfo') is String
+            ? null
+            : 'it changes the public info of the run\'s appointment with '
+                  'more than a new info';
+      default:
+        return _meetingPeriodRefusal(only('period'));
+    }
+  }
+
+  /// Why the create of an own appointment with the JSON body [data] may not
+  /// go out, or `null` (#266).
+  String? _planMeetingRefusal(Object? data) {
+    if (data is! Map) return 'it carries no JSON body';
+    if (!data.keys.every(_planMeetingKeys.contains)) {
+      return 'it plans an appointment with more than PlannerService.'
+          'planMeeting sends';
+    }
+    final name = data['name'];
+    if (name is! String || !name.startsWith(_meetingTagged)) {
+      return 'it plans an appointment whose name does not start with '
+          '"$_meetingTagged"';
+    }
+    final own = _own;
+    if (own == null) {
+      return 'it plans an appointment before the own account of the run is '
+          'known';
+    }
+    final calendars = data['calendars'];
+    final calendar = calendars is List && calendars.length == 1
+        ? calendars.single
+        : null;
+    if (calendar is! Map ||
+        calendar.length != 2 ||
+        calendar['type'] != 'user' ||
+        calendar['userId'] != '${own.ssId}_${own.userId}_0') {
+      return 'it plans an appointment in another calendar than the own one '
+          'only';
+    }
+    bool empty(Object? part) => switch (part) {
+      null => true,
+      List() => part.isEmpty,
+      Map() => part.values.every(empty),
+      _ => false,
+    };
+    if (![
+      'organisers',
+      'participants',
+      'courses',
+      'extraParticipants',
+      'locations',
+      'reservations',
+      'weblinks',
+    ].every((key) => empty(data[key]))) {
+      return 'it plans an appointment that reaches others than the own '
+          'account (participants, organisers, courses, locations, '
+          'reservations or weblinks)';
+    }
+    if (!empty(data['repeatOptions'])) {
+      return 'it plans an appointment that repeats';
+    }
+    if (data['privacy'] != 'private') {
+      return 'it plans an appointment that is not private';
+    }
+    final period = _meetingPeriodRefusal(data['period']);
+    if (period != null) return period;
+    if (plannedMeetings >= maxPlannedMeetings) {
+      return 'the run planned $maxPlannedMeetings appointments already, its '
+          'maximum';
+    }
+    plannedMeetings++;
+    return null;
+  }
+
+  /// Why [period], of the run's own appointment, may not go out, or `null`
+  /// (#266): it starts at least minPlanAheadDays from today and lasts at
+  /// most a week.
+  String? _meetingPeriodRefusal(Object? period) {
+    DateTime? moment(Object? text) =>
+        text is String ? DateTime.tryParse(text)?.toLocal() : null;
+    final from = period is Map ? moment(period['dateTimeFrom']) : null;
+    final to = period is Map ? moment(period['dateTimeTo']) : null;
+    if (period is! Map ||
+        period['wholeDay'] is! bool ||
+        from == null ||
+        to == null ||
+        to.isBefore(from) ||
+        to.difference(from) > const Duration(days: 7)) {
+      return 'it puts the run\'s appointment in another period than at most '
+          'a week';
+    }
+    final now = DateTime.now();
+    final earliest = DateTime(now.year, now.month, now.day + minPlanAheadDays);
+    if (from.isBefore(earliest)) {
+      return 'it puts the run\'s appointment sooner than $minPlanAheadDays '
+          'days from today';
+    }
+    return null;
   }
 
   /// Why the plan of a lesson cluster with the JSON body [data] may not go
@@ -1880,29 +2075,35 @@ class LiveWireGuard extends Interceptor {
 
   /// Keeps what Smartschool's answer [body], with [status], to the planner
   /// request [options] says (#230): the planned lesson cluster a plan made
-  /// (the `id` of its answer), and the one a trash moved to the trash.
+  /// (the `id` of its answer), and the one a trash moved to the trash; and
+  /// the same of the run's own appointment (#266).
   void _recordPlannerAnswer(RequestOptions options, int status, String body) {
     if (status < 200 || status >= 300) return;
     if (options.method.toUpperCase() != 'POST') return;
     final path = options.uri.path;
-    if (!path.startsWith(_plannedClusters)) return;
-    final rest = path.substring(_plannedClusters.length);
-    final trash = _plannedClusterTrash.firstMatch(rest);
+    final Set<String> made;
+    final String rest;
+    final RegExpMatch? trash;
+    if (path.startsWith(_plannedClusters)) {
+      made = _plannedLessonClustersMade;
+      rest = path.substring(_plannedClusters.length);
+      trash = _plannedClusterTrash.firstMatch(rest);
+    } else if (path.startsWith(_plannedMeetings)) {
+      made = _plannedMeetingsMade;
+      rest = path.substring(_plannedMeetings.length);
+      final change = _plannedMeetingChange.firstMatch(rest);
+      trash = change?.group(2) == 'trash' ? change : null;
+    } else {
+      return;
+    }
     if (trash != null) {
-      _plannedLessonClustersMade.remove(trash.group(1)!.toLowerCase());
+      made.remove(trash.group(1)!.toLowerCase());
       return;
     }
     if (rest.isNotEmpty) return;
-    Object? answer;
-    try {
-      answer = jsonDecode(body);
-    } on FormatException {
-      return;
-    }
+    final answer = _decoded(body);
     final id = answer is Map ? answer['id'] : null;
-    if (id is String && id.isNotEmpty) {
-      _plannedLessonClustersMade.add(id.toLowerCase());
-    }
+    if (id is String && id.isNotEmpty) made.add(id.toLowerCase());
   }
 
   /// The goal selector's naming of a selection of goals (#222):

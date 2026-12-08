@@ -800,6 +800,82 @@ class _Smartschool implements HttpClientAdapter {
     return _answer(jsonEncode(planned), contentType: json);
   }
 
+  /// The own appointments it made (#266) and did not move to the trash, by
+  /// ID, in full.
+  final Map<String, Map<String, Object?>> plannedMeetings = {};
+
+  /// The planner requests about own appointments that reached it (#266),
+  /// `METHOD path`.
+  final List<String> plannerMeetingRequests = [];
+
+  /// Answers a request about own appointments (#266) as the planner does
+  /// (in short): the create with the appointment in full, its detail
+  /// (`404` once trashed), its rename, public info and reschedule with the
+  /// changed appointment, and the trash with `[]`.
+  ResponseBody _plannedMeetingAnswer(RequestOptions options) {
+    const json = 'application/json';
+    const api = '/planner/api/v1/planned-meetings/';
+    final path = options.uri.path;
+    plannerMeetingRequests.add('${options.method} $path');
+    final rest = path.substring(api.length);
+    final body = options.data is Map ? options.data as Map : const {};
+    if (options.method == 'POST' && rest.isEmpty) {
+      final id = _uuid();
+      final me = {'id': '49_777_0', 'name': <String, String>{}};
+      plannedMeetings[id] = {
+        'id': id,
+        'platformId': 49,
+        'name': body['name'],
+        'icon': body['icon'],
+        'info': body['publicInfo'],
+        'publicInfo': body['publicInfo'],
+        'period': {...body['period'] as Map, 'deadline': false},
+        'repeatOptions': null,
+        'calendars': body['calendars'],
+        'organisers': {
+          'users': [me],
+        },
+        'extraOrganisers': {
+          'users': [me],
+        },
+        'extraParticipants': {'users': <Object>[]},
+        'inviteStatuses': <Object>[],
+        'capabilities': {
+          'canUserTrash': true,
+          'canUserEdit': true,
+          'canUserRename': true,
+          'canUserChangePublicInfo': true,
+          'canUserReschedule': true,
+        },
+        'privacy': body['privacy'],
+        'plannedElementType': 'planned-meetings',
+      };
+      return _answer(
+        jsonEncode(plannedMeetings[id]),
+        contentType: json,
+        status: 201,
+      );
+    }
+    final match = RegExp(r'^49/([^/]+)(?:/(.+))?$').firstMatch(rest);
+    final id = match?.group(1);
+    final meeting = plannedMeetings[id];
+    if (meeting == null) {
+      return _answer('{"status":404}', contentType: json, status: 404);
+    }
+    switch (match!.group(2)) {
+      case 'trash':
+        plannedMeetings.remove(id);
+        return _answer('[]', contentType: json);
+      case 'rename':
+        meeting['name'] = body['newName'];
+      case 'change-public-info':
+        meeting['publicInfo'] = meeting['info'] = body['newInfo'];
+      case 'reschedule':
+        meeting['period'] = {...body['period'] as Map, 'deadline': false};
+    }
+    return _answer(jsonEncode(meeting), contentType: json);
+  }
+
   /// Answers a request to the teaching assignments (#229) of the Lesfiches
   /// module as it does (in short).
   ResponseBody _teachingAssignmentAnswer(String rest, RequestOptions options) {
@@ -1246,6 +1322,9 @@ class _Smartschool implements HttpClientAdapter {
       case (_, final path, _, _)
           when path.startsWith('/planner/api/v1/planned-lesson-clusters/'):
         return _plannedClusterAnswer(options);
+      case (_, final path, _, _)
+          when path.startsWith('/planner/api/v1/planned-meetings/'):
+        return _plannedMeetingAnswer(options);
       case (true, final path, _, _) when path.startsWith('/goal/selector/'):
         return _answer('[]', contentType: 'application/json');
       case (false, '/course-list/api/v1/courses', _, _):
@@ -1463,6 +1542,9 @@ String _intradeskName(String what) => '$liveIntradeskPrefix $_tag $what';
 
 /// The name of a lesfiche of the run (#129).
 String _lessonName(String what) => '$liveLessonContentPrefix $_tag $what';
+
+/// The name of the run's own appointment (#266).
+String _meetingName(String what) => '$liveSubjectPrefix $_tag $what';
 
 /// The test pupil of the LVS writes in these tests (#258): the one pupil of
 /// spotlight/search_one.json, 900001 in class 900101.
@@ -3525,6 +3607,270 @@ void main() {
         contains('of another calendar than a user\'s'),
         contains('changes nothing in the planner'),
         contains('which this run did not plan (or trashed already)'),
+      ]);
+    });
+  });
+
+  group('the own appointment of the run (#266)', () {
+    const api = '/planner/api/v1/planned-meetings';
+
+    /// The own account as the fake planner names it: user 777 of platform
+    /// 49 (`49_777_0`), as the start page gives the authenticated user.
+    const plannerOwn = MessageSearchUser(
+      userId: 777,
+      displayName: 'Me',
+      ssId: 49,
+    );
+
+    /// [hour] o'clock on the day [days] from today, as a write sends it.
+    String at(int days, int hour) {
+      final now = DateTime.now();
+      return PlannerService.formatDateTime(
+        DateTime(now.year, now.month, now.day + days, hour),
+      );
+    }
+
+    /// A period as a write sends it, from 13:00 on the day [from] days from
+    /// today to 15:00 on the day [to] days from today.
+    Map<String, Object?> period({int from = 35, int? to}) => {
+      'dateTimeFrom': at(from, 13),
+      'dateTimeTo': at(to ?? from, 15),
+      'wholeDay': false,
+    };
+
+    /// The body of a create as PlannerService.planMeeting sends it for a
+    /// private appointment of the run, with [extra] keys over it.
+    Map<String, Object?> body({
+      String? name,
+      int from = 35,
+      int? to,
+      Map<String, Object?> extra = const {},
+    }) => {
+      'organisers': <String, Object?>{},
+      'participants': {
+        'groups': <Object>[],
+        'users': <Object>[],
+        'userRoles': <Object>[],
+      },
+      'courses': <Object>[],
+      'period': period(from: from, to: to),
+      'repeatOptions': <String, Object?>{},
+      'name': name ?? _meetingName('afspraak'),
+      'publicInfo': '',
+      'icon': 'businesspeople2',
+      'weblinks': <Object>[],
+      'locations': <Object>[],
+      'reservations': <Object>[],
+      'calendars': [
+        {'type': 'user', 'userId': '49_777_0'},
+      ],
+      'extraParticipants': {'users': <Object>[]},
+      'privacy': 'private',
+      ...extra,
+    };
+
+    test('lets out the create of a private appointment of the run far '
+        'ahead in the own calendar, its rename, public info, reschedule and '
+        'trash', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (client, guard) = await _guardedClient(server, own: false);
+      guard.own = plannerOwn;
+      final planner = PlannerService(client);
+      final now = DateTime.now();
+      final from = DateTime(now.year, now.month, now.day + 35, 13, 40);
+      final to = DateTime(now.year, now.month, now.day + 35, 15, 20);
+
+      final made = await planner.planMeeting(
+        name: _meetingName('afspraak'),
+        from: from,
+        to: to,
+        private: true,
+      );
+      expect(guard.plannedMeetingsMade, {made.id});
+      final renamed = await planner.renameElement(
+        made,
+        _meetingName('afspraak (2)'),
+      );
+      final informed = await planner.changePublicInfo(renamed, '<p>Test</p>');
+      final moved = await planner.rescheduleMeeting(
+        informed,
+        from: DateTime(now.year, now.month, now.day + 36),
+        to: DateTime(now.year, now.month, now.day + 36),
+        wholeDay: true,
+      );
+      expect(moved.period.wholeDay, isTrue);
+      await planner.trashMeeting(moved);
+
+      final path = '$api/49/${made.id}';
+      expect(server.plannerMeetingRequests, [
+        'POST $api/',
+        for (final change in [
+          'rename',
+          'change-public-info',
+          'reschedule',
+        ]) ...['GET $path', 'POST $path/$change'],
+        'GET $path',
+        'POST $path/trash',
+        'GET $path',
+      ]);
+      expect(guard.plannedMeetings, 1);
+      expect(guard.plannedMeetingsMade, isEmpty);
+      expect(guard.violations, isEmpty);
+    });
+
+    test('refuses a create before the own account is known, without the '
+        "run's tag, in another calendar, with participants, organisers, "
+        'courses or locations, repeated, not private, sooner than four weeks '
+        'ahead, over more than a week, with more keys or over the maximum; '
+        'a change of an appointment the run did not make or trashed '
+        "already, a rename without the run's tag, an info with more, a "
+        'reschedule sooner, a change of privacy or participants, and the '
+        'trash of a period', () async {
+      final server = _Smartschool(replyForm: _replyFormFromOwn);
+      final (client, guard) = await _guardedClient(server, own: false);
+      final dio = _dio(server, guard);
+      Future<void> refused(Future<Object?> write) =>
+          expectLater(write, throwsA(anything));
+      Future<Response<String>> create(Map<String, Object?> data) =>
+          dio.post<String>('$api/', data: data);
+      const otherId = 'aaaa0009-0000-4000-8000-000000000000';
+      final tagged = _meetingName('afspraak (2)');
+
+      await refused(create(body()));
+      guard.own = plannerOwn;
+      await refused(create(body(name: '[dartschool test] afspraak')));
+      await refused(
+        create(
+          body(
+            extra: {
+              'calendars': [
+                {'type': 'user', 'userId': '49_778_0'},
+              ],
+            },
+          ),
+        ),
+      );
+      await refused(
+        create(
+          body(
+            extra: {
+              'calendars': [
+                {'type': 'user', 'userId': '49_777_0'},
+                {'type': 'platform', 'id': '49'},
+              ],
+            },
+          ),
+        ),
+      );
+      for (final reach in <String, Object>{
+        'extraParticipants': {
+          'users': ['49_778_0'],
+        },
+        'participants': {
+          'groups': ['49_2001'],
+        },
+        'organisers': {
+          'users': ['49_778_0'],
+        },
+        'courses': [
+          {'id': 'cccc0001-0000-4000-8000-000000000000'},
+        ],
+        'locations': [
+          {'id': 'room-1'},
+        ],
+      }.entries) {
+        await refused(create(body(extra: {reach.key: reach.value})));
+      }
+      await refused(
+        create(
+          body(
+            extra: {
+              'repeatOptions': {'frequency': 'weekly'},
+            },
+          ),
+        ),
+      );
+      await refused(create(body(extra: {'privacy': 'standard'})));
+      await refused(create(body(from: 3)));
+      await refused(create(body(to: 45)));
+      await refused(create(body(extra: {'onlineSession': <String, Object>{}})));
+      final made = await create(body());
+      final id = (jsonDecode(made.data!) as Map)['id'] as String;
+      await refused(create(body()));
+      await refused(dio.post<String>('$api/49/$otherId/trash'));
+      await refused(
+        dio.post<String>('$api/49/$otherId/rename', data: {'newName': tagged}),
+      );
+      await refused(
+        dio.post<String>(
+          '$api/49/$id/rename',
+          data: {'newName': '[dartschool test] afspraak'},
+        ),
+      );
+      await refused(
+        dio.post<String>(
+          '$api/49/$id/change-public-info',
+          data: {'newInfo': '<p>x</p>', 'privacy': 'standard'},
+        ),
+      );
+      await refused(
+        dio.post<String>(
+          '$api/49/$id/reschedule',
+          data: {'period': period(from: 2)},
+        ),
+      );
+      await refused(
+        dio.post<String>(
+          '$api/49/$id/change-privacy',
+          data: {'newPrivacy': 'standard'},
+        ),
+      );
+      await refused(
+        dio.post<String>(
+          '$api/49/$id/change-extra-participants',
+          data: {
+            'users': ['49_778_0'],
+          },
+        ),
+      );
+      await refused(
+        dio.post<String>(
+          '/planner/api/v1/planned-elements/user/49_777_0/trash',
+          queryParameters: {'from': at(35, 0), 'to': at(42, 0)},
+        ),
+      );
+      await dio.post<String>('$api/49/$id/trash');
+      await refused(dio.post<String>('$api/49/$id/trash'));
+      await refused(
+        dio.post<String>('$api/49/$id/rename', data: {'newName': tagged}),
+      );
+
+      expect(server.plannerMeetingRequests, [
+        'POST $api/',
+        'POST $api/49/$id/trash',
+      ]);
+      expect(_violations(guard), [
+        contains('before the own account of the run is known'),
+        contains('whose name does not start with'),
+        for (var i = 0; i < 2; i++)
+          contains('in another calendar than the own one only'),
+        for (var i = 0; i < 5; i++) contains('reaches others than the own'),
+        contains('that repeats'),
+        contains('that is not private'),
+        contains('sooner than 28 days from today'),
+        contains('another period than at most a week'),
+        contains('with more than PlannerService.planMeeting sends'),
+        contains('1 appointments already'),
+        for (var i = 0; i < 2; i++)
+          contains('which this run did not make (or trashed already)'),
+        contains('to a name that does not start with'),
+        contains('with more than a new info'),
+        contains('sooner than 28 days from today'),
+        for (var i = 0; i < 2; i++)
+          contains('never its privacy, participants, locations or calendars'),
+        contains('changes nothing in the planner'),
+        for (var i = 0; i < 2; i++)
+          contains('which this run did not make (or trashed already)'),
       ]);
     });
   });

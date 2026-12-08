@@ -322,10 +322,10 @@ String _parts(Object? value, String what) => [
 /// The type of a planned element (`plannedElementType`), as the planner's
 /// web client names them.
 ///
-/// Only [lesson], [assignment], [placeholder], [lessonCluster] and
-/// [lessonClusterMoment] were seen on the live site (#230);
-/// the others are the web client's constants. A type this library does not
-/// know is [other]; [PlannedElement.typeName] keeps its name.
+/// Only [lesson], [assignment], [placeholder], [lessonCluster],
+/// [lessonClusterMoment] (#230) and [meeting] (#266) were seen on the live
+/// site; the others are the web client's constants. A type this library does
+/// not know is [other]; [PlannedElement.typeName] keeps its name.
 enum PlannedElementType {
   /// A lesson (`planned-lessons`): a "lesfiche" in a lesson hour.
   lesson('planned-lessons'),
@@ -344,7 +344,11 @@ enum PlannedElementType {
   /// `planned-school-activities`.
   schoolActivity('planned-school-activities'),
 
-  /// `planned-meetings`.
+  /// An own appointment (`planned-meetings`, "Afspraak" in the planner's
+  /// `+` menu, #266): not a lesson and not tied to a lesson hour, such as an
+  /// exam supervision or a staff meeting, in the calendars it names (the
+  /// user's own, for one of `PlannerService.planMeeting`). Its
+  /// [PlannedElement.isPrivate] says whether it is private.
   meeting('planned-meetings'),
 
   /// `planned-lesson-free-days`.
@@ -1105,6 +1109,13 @@ class PlannedElement {
   /// The colour the planner shows the element in (`aqua-200`), or `null`.
   final String? color;
 
+  /// For an appointment ([PlannedElementType.meeting], #266): whether it is
+  /// private (`privacy` `private`, the "Privé" of the planner's form), which
+  /// hides it from those who may see the user's calendar; `false` for any
+  /// other privacy (`standard`, the default). `null` when the planner gives
+  /// the element no privacy, as for a lesson or an assignment.
+  final bool? isPrivate;
+
   /// For a moment of a planned lesson cluster
   /// ([PlannedElementType.lessonClusterMoment], #230): the clusters planned
   /// in it (`plannedLessonClusters`), in the short form (without
@@ -1136,6 +1147,7 @@ class PlannedElement {
     this.pinned = false,
     this.unconfirmed = false,
     this.color,
+    this.isPrivate,
     this.plannedLessonClusters,
     this.raw = const {},
   });
@@ -1162,6 +1174,7 @@ class PlannedElement {
       pinned = element.pinned,
       unconfirmed = element.unconfirmed,
       color = element.color,
+      isPrivate = element.isPrivate,
       plannedLessonClusters = element.plannedLessonClusters,
       raw = element.raw;
 
@@ -1235,6 +1248,9 @@ class PlannedElement {
       pinned: _bool(json['pinned']),
       unconfirmed: _bool(json['unconfirmed']),
       color: _optionalString(json['color']),
+      isPrivate: json['privacy'] == null
+          ? null
+          : _optionalString(json['privacy']) == 'private',
       plannedLessonClusters: _optionalObjects(
         json['plannedLessonClusters'],
         'the planned lesson clusters of $what',
@@ -1764,8 +1780,8 @@ enum PlannerWriteRefusalReason {
   /// From every write that changes an element: `planLesson`,
   /// `planLessonContent`, `replaceWithLessonContent`,
   /// `planLessonContentInto`, `renameElement`, `changePublicInfo`,
-  /// `changePrivateInfo`, `clearLesson`, `trashAssignment` and
-  /// `trashPlannedLessonCluster`.
+  /// `changePrivateInfo`, `clearLesson`, `trashAssignment`,
+  /// `trashPlannedLessonCluster`, `rescheduleMeeting` and `trashMeeting`.
   notOwn,
 
   /// The planner's capabilities of the element do not allow the change. The
@@ -1773,9 +1789,11 @@ enum PlannerWriteRefusalReason {
   /// set: `canUserReplace` to fill a slot or replace a lesson (`planLesson`,
   /// `planLessonContent`, `replaceWithLessonContent`,
   /// `planLessonContentInto`); `canUserEdit` and `canUserRename`,
-  /// `canUserChangePublicInfo` or `canUserChangePrivateInfo` to edit;
-  /// `canUserEdit` to clear a lesson; `canUserTrash` to move an assignment
-  /// or a planned lesson cluster to the trash.
+  /// `canUserChangePublicInfo` or `canUserChangePrivateInfo` to edit (an
+  /// appointment has no `canUserChangePrivateInfo`); `canUserEdit` to clear
+  /// a lesson; `canUserEdit` and `canUserReschedule` to reschedule an
+  /// appointment; `canUserTrash` to move an assignment, a planned lesson
+  /// cluster or an appointment to the trash.
   notAllowed,
 
   /// The slot to fill (`planLesson`, `planLessonContent`) is no longer a
@@ -1835,6 +1853,23 @@ enum PlannerWriteRefusalReason {
   /// (`TeachingAssignmentService.getCluster`, read first) with `404`. A new
   /// planned cluster has no element yet: the error has no `element`.
   unknownLessonCluster,
+
+  /// The appointment to change or move to the trash (`renameElement`,
+  /// `changePublicInfo`, `rescheduleMeeting`, `trashMeeting`, #266) reaches
+  /// others than the authenticated user: it has extra participants or
+  /// invite statuses (the planner sends extra participants an invite),
+  /// extra organisers besides the user, or a calendar other than the user's
+  /// own (`calendars`). A change of such an appointment may reach them, and
+  /// was not tried. The error's `element` is the appointment, its `raw`
+  /// holding those parts.
+  sharedMeeting,
+
+  /// The appointment to change or move to the trash (`renameElement`,
+  /// `changePublicInfo`, `rescheduleMeeting`, `trashMeeting`, #266) repeats
+  /// (`repeatOptions`, `recurrence`): the planner's web client asks whether
+  /// a change is for one occurrence, the following ones or all of them, and
+  /// the change of a repeated appointment was not tried.
+  recurring,
 }
 
 // ---------------------------------------------------------------------------

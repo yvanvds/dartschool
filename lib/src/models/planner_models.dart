@@ -322,10 +322,11 @@ String _parts(Object? value, String what) => [
 /// The type of a planned element (`plannedElementType`), as the planner's
 /// web client names them.
 ///
-/// Only [lesson], [assignment], [placeholder], [lessonCluster] and
-/// [lessonClusterMoment] were seen on the live site (#230);
-/// the others are the web client's constants. A type this library does not
-/// know is [other]; [PlannedElement.typeName] keeps its name.
+/// Only [lesson], [assignment], [placeholder], [lessonCluster],
+/// [lessonClusterMoment] (#230), [meeting] (#266) and [toDo] (#267) were
+/// seen on the live site; the others are the web client's constants. A type
+/// this library does not know is [other]; [PlannedElement.typeName] keeps
+/// its name.
 enum PlannedElementType {
   /// A lesson (`planned-lessons`): a "lesfiche" in a lesson hour.
   lesson('planned-lessons'),
@@ -338,13 +339,21 @@ enum PlannedElementType {
   /// hour, with the classes, the course and the room, but no name.
   placeholder('planned-placeholders'),
 
-  /// `planned-to-dos`.
+  /// An own to-do (`planned-to-dos`, "Eigen to-do" in the planner's `+`
+  /// menu, #267): a task of the user, on a date, which the planner's to-do
+  /// column shows; done or not ([PlannedElement.isResolved]). Only its
+  /// organiser, the user, is in it (`PlannerService.addToDo`,
+  /// `PlannerService.getToDos`).
   toDo('planned-to-dos'),
 
   /// `planned-school-activities`.
   schoolActivity('planned-school-activities'),
 
-  /// `planned-meetings`.
+  /// An own appointment (`planned-meetings`, "Afspraak" in the planner's
+  /// `+` menu, #266): not a lesson and not tied to a lesson hour, such as an
+  /// exam supervision or a staff meeting, in the calendars it names (the
+  /// user's own, for one of `PlannerService.planMeeting`). Its
+  /// [PlannedElement.isPrivate] says whether it is private.
   meeting('planned-meetings'),
 
   /// `planned-lesson-free-days`.
@@ -587,13 +596,25 @@ class PlannerCourse {
   String toString() => 'PlannerCourse($id, $name)';
 }
 
-/// A location an element takes place in: a room.
+/// A location an element takes place in: a room of the school's list of
+/// locations (`mini-db-item`), which has a calendar of its own, or a text
+/// location ([isText], #268), a free text such as `Sporthal` that the
+/// planner's location picker also takes.
 class PlannerLocation {
+  /// The [type] of a text location (`text`, #268).
+  static const textType = 'text';
+
+  /// The [type] of a room of the school's list of locations
+  /// (`mini-db-item`).
+  static const roomType = 'mini-db-item';
+
   /// The location's item ID (a UUID). Its calendar ID is
-  /// `{platformId}_{id}`: see [calendar].
+  /// `{platformId}_{id}`: see [calendar]. `""` for a text location, which
+  /// has no ID.
   final String id;
 
-  /// The platform (school) the location belongs to.
+  /// The platform (school) the location belongs to (`0` for a text location
+  /// made with [PlannerLocation.text]).
   final int platformId;
 
   /// The name of that platform (the school's name).
@@ -602,13 +623,16 @@ class PlannerLocation {
   /// The location's number, `""` when it has none.
   final String number;
 
-  /// The location's title (the room, such as `101`).
+  /// The location's title (the room, such as `101`); for a text location,
+  /// its text (the planner's `text`).
   final String title;
 
   /// The icon the planner shows for the location, or `null`.
   final String? icon;
 
-  /// The kind of location as the planner gives it (`mini-db-item`).
+  /// The kind of location as the planner gives it: [roomType]
+  /// (`mini-db-item`) for a room, [textType] (`text`) for a text location.
+  /// A write sends a location of another or no type as a room.
   final String type;
 
   /// Whether the location can be chosen for an element.
@@ -625,23 +649,65 @@ class PlannerLocation {
     this.selectable = false,
   });
 
-  factory PlannerLocation.fromJson(Map<String, dynamic> json) =>
-      PlannerLocation(
-        id: _requiredString(json, 'id', 'a location'),
-        platformId: _requiredInt(json, 'platformId', 'a location'),
+  /// A text location (#268): [text], not a room of the school's list, as
+  /// the planner's location picker takes one (`{"text", "type": "text"}`).
+  /// It shows with the element, but has no calendar of its own: no one sees
+  /// the element in a room's calendar for it.
+  const PlannerLocation.text(String text, {this.platformId = 0})
+    : id = '',
+      title = text,
+      platformName = '',
+      number = '',
+      icon = null,
+      type = textType,
+      selectable = false;
+
+  factory PlannerLocation.fromJson(Map<String, dynamic> json) {
+    final type = _optionalString(json['type']) ?? '';
+    if (type == textType) {
+      // A text location has no ID and no title, only its text (seen live,
+      // 2026-12-10, #268).
+      return PlannerLocation(
+        id: _optionalString(json['id']) ?? '',
+        platformId: _optionalInt(json['platformId']) ?? 0,
         platformName: _optionalString(json['platformName']) ?? '',
-        number: _optionalString(json['number']) ?? '',
-        title: (_optionalString(json['title']) ?? '').trim(),
-        icon: _optionalString(json['icon']),
-        type: _optionalString(json['type']) ?? '',
-        selectable: _bool(json['selectable']),
+        title: (_optionalString(json['text']) ?? '').trim(),
+        type: type,
       );
+    }
+    return PlannerLocation(
+      id: _requiredString(json, 'id', 'a location'),
+      platformId: _requiredInt(json, 'platformId', 'a location'),
+      platformName: _optionalString(json['platformName']) ?? '',
+      number: _optionalString(json['number']) ?? '',
+      title: (_optionalString(json['title']) ?? '').trim(),
+      icon: _optionalString(json['icon']),
+      type: type,
+      selectable: _bool(json['selectable']),
+    );
+  }
+
+  /// Whether this is a text location ([textType], #268): a free text, not a
+  /// room of the school's list, without an [id] or a [calendar].
+  bool get isText => type == textType;
 
   /// The planner of this location: calendar ID `{platformId}_{id}`.
-  PlannerCalendar get calendar => PlannerCalendar.location('${platformId}_$id');
+  ///
+  /// Throws a [StateError] for a text location ([isText]), which has no
+  /// calendar.
+  PlannerCalendar get calendar {
+    if (isText) {
+      throw StateError(
+        'The text location "$title" is not a room of the school: it has no '
+        'calendar.',
+      );
+    }
+    return PlannerCalendar.location('${platformId}_$id');
+  }
 
   @override
-  String toString() => 'PlannerLocation($id, $title)';
+  String toString() =>
+      isText ? 'PlannerLocation(text: $title)' : 'PlannerLocation($id, $title)';
 }
 
 /// The type of an assignment (`assignmentType`): a school's kind of test or
@@ -767,6 +833,10 @@ class PlannedElementCapabilities {
 
   /// `canUserDelete`.
   bool get canDelete => can('canUserDelete');
+
+  /// `canUserResolve`: for a to-do, whether it can be marked done and not
+  /// done (#267).
+  bool get canResolve => can('canUserResolve');
 
   @override
   String toString() =>
@@ -1087,13 +1157,16 @@ class PlannedElement {
   /// The courses the element is about.
   final List<PlannerCourse> courses;
 
-  /// The locations (rooms) of the element.
+  /// The locations of the element: rooms, and text locations
+  /// ([PlannerLocation.isText], #268), in the planner's order, which need
+  /// not be the order they were sent in.
   final List<PlannerLocation> locations;
 
   /// The type of an assignment; `null` for other elements.
   final PlannerAssignmentType? assignmentType;
 
-  /// The status of an assignment (`unresolved`); `null` for other elements.
+  /// The status of an assignment or a to-do (`unresolved`, or `resolved` once
+  /// it is done); `null` for other elements. [isResolved] reads it.
   final String? resolvedStatus;
 
   /// Whether the element is pinned.
@@ -1104,6 +1177,13 @@ class PlannedElement {
 
   /// The colour the planner shows the element in (`aqua-200`), or `null`.
   final String? color;
+
+  /// For an appointment ([PlannedElementType.meeting], #266): whether it is
+  /// private (`privacy` `private`, the "Privé" of the planner's form), which
+  /// hides it from those who may see the user's calendar; `false` for any
+  /// other privacy (`standard`, the default). `null` when the planner gives
+  /// the element no privacy, as for a lesson or an assignment.
+  final bool? isPrivate;
 
   /// For a moment of a planned lesson cluster
   /// ([PlannedElementType.lessonClusterMoment], #230): the clusters planned
@@ -1136,6 +1216,7 @@ class PlannedElement {
     this.pinned = false,
     this.unconfirmed = false,
     this.color,
+    this.isPrivate,
     this.plannedLessonClusters,
     this.raw = const {},
   });
@@ -1162,6 +1243,7 @@ class PlannedElement {
       pinned = element.pinned,
       unconfirmed = element.unconfirmed,
       color = element.color,
+      isPrivate = element.isPrivate,
       plannedLessonClusters = element.plannedLessonClusters,
       raw = element.raw;
 
@@ -1235,6 +1317,9 @@ class PlannedElement {
       pinned: _bool(json['pinned']),
       unconfirmed: _bool(json['unconfirmed']),
       color: _optionalString(json['color']),
+      isPrivate: json['privacy'] == null
+          ? null
+          : _optionalString(json['privacy']) == 'private',
       plannedLessonClusters: _optionalObjects(
         json['plannedLessonClusters'],
         'the planned lesson clusters of $what',
@@ -1243,6 +1328,13 @@ class PlannedElement {
       raw: Map.unmodifiable(json),
     );
   }
+
+  /// For a to-do ([PlannedElementType.toDo], #267) or an assignment: whether
+  /// it is done (`resolvedStatus` `resolved`, the check mark of the planner's
+  /// to-do column); `false` for another status (`unresolved`). `null` when
+  /// the planner gives the element no status, as for a lesson.
+  bool? get isResolved =>
+      resolvedStatus == null ? null : resolvedStatus == 'resolved';
 
   @override
   String toString() =>
@@ -1764,8 +1856,10 @@ enum PlannerWriteRefusalReason {
   /// From every write that changes an element: `planLesson`,
   /// `planLessonContent`, `replaceWithLessonContent`,
   /// `planLessonContentInto`, `renameElement`, `changePublicInfo`,
-  /// `changePrivateInfo`, `clearLesson`, `trashAssignment` and
-  /// `trashPlannedLessonCluster`.
+  /// `changePrivateInfo`, `clearLesson`, `trashAssignment`,
+  /// `trashPlannedLessonCluster`, `rescheduleMeeting`,
+  /// `changeMeetingLocations`, `trashMeeting`, `resolveToDo`,
+  /// `unresolveToDo` and `trashToDo`.
   notOwn,
 
   /// The planner's capabilities of the element do not allow the change. The
@@ -1773,9 +1867,14 @@ enum PlannerWriteRefusalReason {
   /// set: `canUserReplace` to fill a slot or replace a lesson (`planLesson`,
   /// `planLessonContent`, `replaceWithLessonContent`,
   /// `planLessonContentInto`); `canUserEdit` and `canUserRename`,
-  /// `canUserChangePublicInfo` or `canUserChangePrivateInfo` to edit;
-  /// `canUserEdit` to clear a lesson; `canUserTrash` to move an assignment
-  /// or a planned lesson cluster to the trash.
+  /// `canUserChangePublicInfo` or `canUserChangePrivateInfo` to edit (an
+  /// appointment and a to-do have no `canUserChangePrivateInfo`);
+  /// `canUserEdit` to clear a lesson; `canUserEdit` and `canUserReschedule`
+  /// to reschedule an appointment; `canUserEdit` and
+  /// `canUserChangeLocations` to change its locations (#268);
+  /// `canUserResolve` to mark a to-do as done
+  /// or not done; `canUserTrash` to move an assignment, a planned lesson
+  /// cluster, an appointment or a to-do to the trash.
   notAllowed,
 
   /// The slot to fill (`planLesson`, `planLessonContent`) is no longer a
@@ -1835,6 +1934,27 @@ enum PlannerWriteRefusalReason {
   /// (`TeachingAssignmentService.getCluster`, read first) with `404`. A new
   /// planned cluster has no element yet: the error has no `element`.
   unknownLessonCluster,
+
+  /// The appointment to change or move to the trash (`renameElement`,
+  /// `changePublicInfo`, `rescheduleMeeting`, `changeMeetingLocations`
+  /// (#268), `trashMeeting`, #266) reaches
+  /// others than the authenticated user: it has extra participants or
+  /// invite statuses (the planner sends extra participants an invite),
+  /// extra organisers besides the user, or a calendar other than the user's
+  /// own (`calendars`). A change of such an appointment may reach them, and
+  /// was not tried. The error's `element` is the appointment, its `raw`
+  /// holding those parts. Its locations do not count: a room puts the
+  /// appointment in the room's calendar without adding a calendar or a
+  /// participant to it (seen live, #268).
+  sharedMeeting,
+
+  /// The appointment to change or move to the trash (`renameElement`,
+  /// `changePublicInfo`, `rescheduleMeeting`, `changeMeetingLocations`
+  /// (#268), `trashMeeting`, #266) repeats
+  /// (`repeatOptions`, `recurrence`): the planner's web client asks whether
+  /// a change is for one occurrence, the following ones or all of them, and
+  /// the change of a repeated appointment was not tried.
+  recurring,
 }
 
 // ---------------------------------------------------------------------------

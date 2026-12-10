@@ -37,7 +37,14 @@ export '../models/planner_models.dart';
 /// lesson cluster of a teaching assignment for classes over a period
 /// ([planLessonCluster], linked to the cluster, #230), reads the planned
 /// clusters back ([getPlannedLessonClusters], [getPlannedLessonClustersOf])
-/// and moves one to the planner's trash ([trashPlannedLessonCluster]). See
+/// and moves one to the planner's trash ([trashPlannedLessonCluster]); it
+/// adds an own appointment ("Afspraak", such as an exam supervision) to the
+/// user's own calendar ([planMeeting], #266), with a room if wanted (#268),
+/// reschedules it ([rescheduleMeeting]), gives it other rooms
+/// ([changeMeetingLocations], #268) and moves it to the planner's trash
+/// ([trashMeeting]); and it lists the own to-do's ([getToDos], #267), adds
+/// one ([addToDo]), marks it as done or not done ([resolveToDo],
+/// [unresolveToDo]) and moves it to the planner's trash ([trashToDo]). See
 /// *Writes* below.
 ///
 /// For the planner's workload view ("werkbelasting") it reads the school's
@@ -111,8 +118,10 @@ export '../models/planner_models.dart';
 /// Only [planLesson], [planLessonContent], [replaceWithLessonContent],
 /// [planLessonContentInto], [clearLesson], [planAssignment],
 /// [trashAssignment], [renameElement], [changePublicInfo],
-/// [changePrivateInfo], [changeGoals], [planLessonCluster] and
-/// [trashPlannedLessonCluster] change the planner, each with one POST for
+/// [changePrivateInfo], [changeGoals], [planLessonCluster],
+/// [trashPlannedLessonCluster], [planMeeting], [rescheduleMeeting],
+/// [changeMeetingLocations], [trashMeeting], [addToDo], [resolveToDo],
+/// [unresolveToDo] and [trashToDo] change the planner, each with one POST for
 /// one element ([planLessonContentInto]: one POST for all its hours);
 /// [saveAsLessonContent] adds a lesfiche to the Lesfiches library through
 /// the planner, with one POST, and leaves the lesson as it is:
@@ -158,6 +167,32 @@ export '../models/planner_models.dart';
 /// );
 /// await planner.renameElement(test, 'Test: lussen en functies');
 /// await planner.trashAssignment(test); // to the planner's trash
+///
+/// // An own appointment, in the own calendar only, in the room of the slot.
+/// final watch = await planner.planMeeting(
+///   name: 'Toezicht examens',
+///   from: DateTime(2027, 1, 18, 13, 40),
+///   to: DateTime(2027, 1, 18, 15, 20),
+///   locations: slot.locations,
+/// );
+/// await planner.rescheduleMeeting(
+///   watch,
+///   from: DateTime(2027, 1, 19, 13, 40),
+///   to: DateTime(2027, 1, 19, 15, 20),
+/// );
+/// await planner.changeMeetingLocations(watch, [
+///   const PlannerLocation.text('Sporthal'),
+/// ]);
+/// await planner.trashMeeting(watch); // to the planner's trash
+///
+/// // An own to-do, in the own planner only.
+/// final todo = await planner.addToDo(
+///   name: 'Rapportcommentaren nalezen',
+///   from: DateTime(2027, 1, 20),
+///   wholeDay: true,
+/// );
+/// await planner.resolveToDo(todo); // done
+/// await planner.trashToDo(todo); // to the planner's trash
 /// ```
 ///
 /// Each write that changes an element reads it again first and refuses,
@@ -166,15 +201,19 @@ export '../models/planner_models.dart';
 /// whose capabilities do not allow the change: a class calendar also shows
 /// the elements of colleagues, which the service never changes. A new
 /// assignment is organised by the authenticated user, of one of the school's
-/// assignment types. The fill of a slot, the clear of a lesson, the create
-/// of an assignment and its move to the trash are sent once, never again
-/// after logging in again; the edits, which set a value, are retried once
-/// after logging in again, as a read is. A write that went out without the
-/// planner's answer confirming it throws a
+/// assignment types. An appointment that reaches others (extra
+/// participants, other calendars) or repeats is not changed either. The
+/// fill of a slot, the clear of a lesson, the create of an assignment, an
+/// appointment or a to-do and their move to the trash are sent once, never
+/// again after logging in again; the edits, the reschedule and the mark of
+/// a to-do as done or not done, which set a value, are retried once after
+/// logging in again, as a read is. A write that went
+/// out without the planner's answer confirming it throws a
 /// [SmartschoolPlannerSaveUnconfirmedError]. Of the planner's trash the
-/// service only uses the move of one own assignment ([trashAssignment]) or
-/// planned lesson cluster ([trashPlannedLessonCluster]); it
-/// never uses its permanent delete
+/// service only uses the move of one own assignment ([trashAssignment]),
+/// planned lesson cluster ([trashPlannedLessonCluster]), appointment
+/// ([trashMeeting]) or to-do ([trashToDo]); it never uses its permanent
+/// delete
 /// (`DELETE {plannedElementType}/{platformId}/{id}`), its restore, or its
 /// bulk endpoints but `planned-elements/replace-with-lesson-content`
 /// ([planLessonContentInto]): not `planned-elements/trash`,
@@ -235,15 +274,16 @@ export '../models/planner_models.dart';
 /// - [SmartschoolPlannerSaveUnconfirmedError]: a write went out, but the
 ///   planner's answer does not confirm it. It may or may not have been
 ///   made: read the element again (for a new assignment, the calendar of
-///   one of its classes).
+///   one of its classes; for a new to-do, [getToDos]).
 /// - [SmartschoolSessionExpiredError]: Smartschool did not accept the
 ///   session, also after the client logged in again and retried the request
 ///   once; for the fill of a slot, the replace of a lesson, the plan of a
 ///   lesfiche into several hours, the save of a lesson as a lesfiche, the
-///   clear of a lesson, the create and trash of an assignment, and the plan
-///   and trash of a lesson cluster, which are not retried, at once. The request was
-///   not carried out: call the method again, the client logs in before its
-///   next request (#134).
+///   clear of a lesson, the create and trash of an assignment, the plan
+///   and trash of a lesson cluster, and the create and trash of an
+///   appointment and of a to-do, which are not retried, at once. The
+///   request was not carried out: call the method again, the client logs in
+///   before its next request (#134).
 /// - Another [SmartschoolAuthenticationError]: logging in again for the
 ///   request failed.
 /// - [SmartschoolConnectionError]: Smartschool could not be reached.
@@ -277,15 +317,28 @@ class PlannerService {
   /// `planned-lessons/{platformId}/{id}/change-goals` ([changeGoals]),
   /// `planned-lesson-clusters/` ([planLessonCluster]) and
   /// `planned-lesson-clusters/{platformId}/{id}/trash`
-  /// ([trashPlannedLessonCluster]); and `planned-lesson-clusters/list`
-  /// ([getPlannedLessonClusters]), which only reads. The
+  /// ([trashPlannedLessonCluster]), `planned-meetings/` ([planMeeting]),
+  /// `planned-meetings/{platformId}/{id}/reschedule` ([rescheduleMeeting]),
+  /// `planned-meetings/{platformId}/{id}/change-locations`
+  /// ([changeMeetingLocations]) and
+  /// `planned-meetings/{platformId}/{id}/trash` ([trashMeeting]),
+  /// `planned-to-dos/` ([addToDo]),
+  /// `planned-to-dos/{platformId}/{id}/resolve` ([resolveToDo]),
+  /// `.../unresolve` ([unresolveToDo]) and `.../trash` ([trashToDo]); and
+  /// `planned-lesson-clusters/list` ([getPlannedLessonClusters]), which only
+  /// reads. The
   /// planner also answers POSTs on it that change the planner or the user's
   /// settings and that the service never sends: the favourites of the search
   /// (`quick-search/planner/mark-as-favourite` and `discard-as-favourite`),
   /// the restore from the trash (`.../trash/restore`), an assignment's
   /// `announce` and `remove-announcement`, `update-in-source-module`,
-  /// `apply-curriculum-concordance`, `change-minidb-items`, the
-  /// other bulk endpoints (`planned-elements/trash`,
+  /// `apply-curriculum-concordance`, `change-minidb-items`, an appointment's
+  /// `change-privacy`, `change-extra-participants` (which invites),
+  /// `change-calendars` and `reservations`, the `change-locations` of
+  /// another element than an appointment, a to-do's `pin` and `unpin`,
+  /// `change-user-color` and `user-settings/save/todo` (the user's own
+  /// settings), the other bulk
+  /// endpoints (`planned-elements/trash`,
   /// `planned-elements/delete`, `planned-elements/bulk/...`, the other
   /// `planned-elements/replace-with-...`), and
   /// `planned-elements/{calendarType}/{calendarId}/trash?from=&to=`, which
@@ -1303,14 +1356,15 @@ class PlannerService {
   }
 
   /// Renames [element], an element of the authenticated user's own planner
-  /// (a lesson or an assignment), to [newName], which goes out without the
-  /// white space around it. Returns the element as the planner holds it
-  /// after the change.
+  /// (a lesson, an assignment, an appointment or a to-do), to [newName],
+  /// which goes out without the white space around it. Returns the element
+  /// as the planner holds it after the change.
   ///
   /// Sends `POST {plannedElementType}/{platformId}/{id}/rename` with
   /// `{"newName": newName}` (tried live on a lesson and on an assignment,
-  /// 2026-10-02). See [changePublicInfo] for the checks before it, and for
-  /// what this throws.
+  /// 2026-10-02, and on an appointment and a to-do, 2026-12-08). See
+  /// [changePublicInfo]
+  /// for the checks before it, and for what this throws.
   ///
   /// Throws an [ArgumentError], without sending anything, when [newName] is
   /// empty.
@@ -1339,18 +1393,30 @@ class PlannerService {
   /// way, at its own route), to [newInfo] (HTML, sent as given; `""` empties
   /// it). Returns the element as the planner holds it after the change.
   ///
+  /// An appointment ([PlannedElementType.meeting], [planMeeting]) has no
+  /// pupils: its public info is the one info its form shows, which those
+  /// who see the appointment read. The planner sets its
+  /// [PlannedElementDetail.info] to the same value (seen live, 2026-12-08),
+  /// and gives it no private info. A to-do ([PlannedElementType.toDo],
+  /// [addToDo]) has its public info only: no [PlannedElementDetail.info] and
+  /// no private info (seen live, 2026-12-08).
+  ///
   /// Before it sends anything, it reads the element again (its detail) and
   /// refuses with a [SmartschoolPlannerWriteRefusedError] an element that is
   /// not organised by the authenticated user (a class calendar also shows
   /// colleagues' elements), or whose capabilities do not allow the change
   /// (`canUserEdit` and `canUserChangePublicInfo`; for [renameElement]
-  /// `canUserRename`, for [changePrivateInfo] `canUserChangePrivateInfo`).
-  /// An element that is gone throws a
-  /// [SmartschoolPlannedElementNotFoundError]. When the element already has
-  /// that value, it sends nothing and returns the element as read.
+  /// `canUserRename`, for [changePrivateInfo] `canUserChangePrivateInfo`,
+  /// which an appointment and a to-do do not have). It refuses an
+  /// appointment that reaches others or repeats as [rescheduleMeeting] does
+  /// ([PlannerWriteRefusalReason.sharedMeeting],
+  /// [PlannerWriteRefusalReason.recurring]). An element that is gone throws
+  /// a [SmartschoolPlannedElementNotFoundError]. When the element already
+  /// has that value, it sends nothing and returns the element as read.
   ///
   /// Sends `POST {plannedElementType}/{platformId}/{id}/change-public-info`
-  /// with `{"newInfo": newInfo}` (tried live on a lesson, 2026-10-02). The
+  /// with `{"newInfo": newInfo}` (tried live on a lesson, 2026-10-02, and on
+  /// an appointment and a to-do, 2026-12-08). The
   /// change sets a value, so sending it again does not change the outcome:
   /// it is retried once after logging in again, as a read is. When the
   /// planner's answer is not the element with that value (or no usable
@@ -1364,8 +1430,9 @@ class PlannerService {
   /// write and in the answer (#155): the same text and markup, with its
   /// character references decoded, is the same value (`&quot;` and `"`,
   /// `&#233;` and `é`, `<BR/>` and `<br>`), and the element returned holds
-  /// the info in the planner's form. A name ([renameElement]) is compared as
-  /// it is.
+  /// the info in the planner's form. That comparison is [sameInfo]: compare
+  /// with it to tell whether the edit has anything to send (#250). A name
+  /// ([renameElement]) is compared as it is.
   Future<PlannedElementDetail> changePublicInfo(
     PlannedElement element,
     String newInfo,
@@ -1378,7 +1445,7 @@ class PlannerService {
     body: {'newInfo': newInfo},
     valueOf: (detail) => detail.publicInfo,
     value: newInfo,
-    same: _sameHtml,
+    same: sameInfo,
   );
 
   /// Sets the info that pupils do not see of [element], an element of the
@@ -1393,7 +1460,8 @@ class PlannerService {
   /// Sends `POST {plannedElementType}/{platformId}/{id}/change-private-info`
   /// with `{"newInfo": newInfo}` (tried live on a lesson, 2026-10-02), after
   /// the checks of [changePublicInfo] with `canUserChangePrivateInfo`; it
-  /// throws what [changePublicInfo] throws.
+  /// throws what [changePublicInfo] throws. The info is compared as there,
+  /// with [sameInfo].
   Future<PlannedElementDetail> changePrivateInfo(
     PlannedElement element,
     String newInfo,
@@ -1406,7 +1474,7 @@ class PlannerService {
     body: {'newInfo': newInfo},
     valueOf: (detail) => detail.privateInfo,
     value: newInfo,
-    same: _sameHtml,
+    same: sameInfo,
   );
 
   /// Sets the learning goals of [lesson], a lesson of the authenticated
@@ -2187,6 +2255,857 @@ class PlannerService {
     await _trash(operation, current, kind: 'planned lesson cluster');
   }
 
+  // ---------------------------------------------------------------------------
+  // Writes: an appointment in the own planner
+  // ---------------------------------------------------------------------------
+
+  /// The icon [planMeeting] gives an appointment when the caller names none
+  /// (`businesspeople2`): the icon the planner's web client gives a new
+  /// appointment, which the create was tried with.
+  static const defaultMeetingIcon = 'businesspeople2';
+
+  /// Adds an own appointment ("Afspraak" in the planner's `+` menu, #266)
+  /// to the authenticated user's own calendar: anything that is not a
+  /// lesson and has no lesson hour, such as an exam supervision, a waiting
+  /// hour in the study room or a staff meeting. Returns the appointment: a
+  /// new element of type [PlannedElementType.meeting], organised by the
+  /// authenticated user, in the user's own calendar only, without extra
+  /// participants.
+  ///
+  /// - [name] goes out without the white space around it;
+  /// - [from] and [to] are its start and end, which go out as
+  ///   [formatDateTime] writes them; [to] must be after [from];
+  /// - with [wholeDay], only the dates of [from] and [to] count (in the
+  ///   local time of this machine): the appointment takes the whole days
+  ///   from the one to the other, and goes out from `00:00:00` of the first
+  ///   to `23:59:59` of the last. The planner keeps a whole day at its own
+  ///   hours (`08:00` to `08:30` in the tries live), so the
+  ///   [PlannedElement.period] of the answer has those, with
+  ///   [PlannerPeriod.wholeDay] set;
+  /// - [publicInfo] is its info (HTML, `""` for none, sent as given): an
+  ///   appointment has no pupils, and the planner sets its
+  ///   [PlannedElementDetail.info] to the same value;
+  /// - [private] makes it private (`privacy` `private`, the form's "Privé"):
+  ///   it hides the appointment from those who may see the user's calendar;
+  ///   by default it is `standard`, which they see, as any element of the
+  ///   user's planner. [PlannedElement.isPrivate] reads it back;
+  /// - [icon] is its icon ([defaultMeetingIcon] by default);
+  /// - [locations] are its locations (none by default, #268): rooms of the
+  ///   school, such as the [PlannedElement.locations] of a timetable slot,
+  ///   and text locations ([PlannerLocation.text], a free text such as
+  ///   `Sporthal`), each sent once, as [changeMeetingLocations] takes them.
+  ///   A room puts the appointment in the room's calendar
+  ///   ([getPlannedElements] of [PlannerLocation.calendar] lists it, seen
+  ///   live), which those who look at the room's planner see; the
+  ///   appointment gets no other calendar or participant for it. The
+  ///   planner books nothing for a room (its `reservations` stay empty).
+  ///   Whether it refuses a room that is in use was not tried (its web
+  ///   client warns about one, and lets it be).
+  ///
+  /// Sends `POST planned-meetings/` with the body the planner's web client
+  /// builds for a new appointment (tried live, 2026-12-08, in the
+  /// developer's own planner: the planner answered `201` with the
+  /// appointment, and the own calendar listed it at once; with a room,
+  /// 2026-12-10): no organisers (the planner makes the authenticated user
+  /// the organiser), no participants, courses, repeat options, weblinks or
+  /// reservations, the locations (a room as
+  /// `{"id", "platformId", "platformlName", "type": "mini-db-item"}`, a text
+  /// location as `{"text", "type": "text"}`), the user's own calendar as its
+  /// only calendar (`{"type": "user", "userId"}`), no extra participants
+  /// (`{"users": []}`), the period, the name, the public info, the icon and
+  /// the privacy. The web client's `create-participants-for-user`, which it
+  /// reads first to fill in the extra participants (none for the own
+  /// calendar), is not needed. The create is sent **once**, never again
+  /// after logging in again: a second one would add a second appointment.
+  /// When the planner's answer is not an appointment of the authenticated
+  /// user with [name], in the period asked for, of that privacy, in the
+  /// locations asked for (in any order) (or no usable answer comes in),
+  /// this throws a
+  /// [SmartschoolPlannerSaveUnconfirmedError]: look for the appointment in
+  /// the own calendar ([getPlannedElements] of [ownCalendar] with
+  /// [PlannedElementType.meeting]) before trying again; **calling this
+  /// again adds another appointment** when the first one was made.
+  ///
+  /// The appointment is renamed with [renameElement], its info changed with
+  /// [changePublicInfo] (it has no private info), rescheduled with
+  /// [rescheduleMeeting], given other locations with
+  /// [changeMeetingLocations] and moved to the planner's trash with
+  /// [trashMeeting]. Not covered: extra participants (the planner sends
+  /// them an invite), extra organisers, other calendars, reservations (the
+  /// bookings of the school's reservation module), repeating it, changing
+  /// its privacy, online sessions, reminders, attachments and weblinks.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [name] or
+  /// [icon] is empty, [to] is not after [from], or, with [wholeDay], the
+  /// day of [to] is before that of [from], or for [locations] that
+  /// [changeMeetingLocations] refuses.
+  Future<PlannedElementDetail> planMeeting({
+    required String name,
+    required DateTime from,
+    required DateTime to,
+    bool wholeDay = false,
+    String publicInfo = '',
+    bool private = false,
+    String icon = defaultMeetingIcon,
+    Iterable<PlannerLocation> locations = const [],
+  }) async {
+    const operation = 'planMeeting';
+    final title = name.trim();
+    if (title.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'is empty');
+    }
+    if (icon.trim().isEmpty) {
+      throw ArgumentError.value(icon, 'icon', 'is empty');
+    }
+    final period = _OwnPeriod.checked(from, to, wholeDay: wholeDay);
+    final rooms = _checkedLocations(locations);
+    final me = await _ownUserId();
+    final privacy = private ? _privatePrivacy : _standardPrivacy;
+    final what =
+        '$privacy appointment "$title" ${period.describe()}'
+        '${rooms.isEmpty ? '' : ' in ${_describeLocations(rooms)}'}';
+    return _write(
+      operation,
+      path: '$_apiPath/${PlannedElementType.meeting.wireName}/',
+      ok: const {200, 201},
+      body: {
+        'organisers': const <String, Object>{},
+        'participants': {
+          'groups': const <Object>[],
+          'users': const <Object>[],
+          'userRoles': const <Object>[],
+        },
+        'courses': const <Object>[],
+        'period': period.toWire(),
+        'repeatOptions': const <String, Object>{},
+        'name': title,
+        'publicInfo': publicInfo,
+        'icon': icon,
+        'weblinks': const <Object>[],
+        'locations': [for (final location in rooms) _locationBody(location)],
+        'reservations': const <Object>[],
+        'calendars': [
+          {'type': PlannerCalendarType.user.wireName, 'userId': me},
+        ],
+        'extraParticipants': {'users': const <Object>[]},
+        'privacy': privacy,
+      },
+      change: 'the creation of $what',
+      retryAfterLogin: false,
+      unconfirmed:
+          'It may or may not have been made: look for it in the own calendar '
+          '(getPlannedElements of ownCalendar with PlannedElementType.meeting) '
+          'before trying again; trying again adds another appointment if it '
+          'was made.',
+      problemOf: (answer) {
+        if (answer.type != PlannedElementType.meeting) {
+          return 'a ${answer.typeName} instead of an appointment';
+        }
+        if ((answer.name ?? '').trim() != title) {
+          return 'an appointment named "${answer.name ?? ''}" instead of '
+              '"$title"';
+        }
+        final periodProblem = period.problemOf(answer);
+        if (periodProblem != null) return 'an appointment $periodProblem';
+        if (answer.isPrivate != private) {
+          return 'an appointment of privacy '
+              '"${answer.raw['privacy'] ?? 'none'}" instead of "$privacy"';
+        }
+        if (!_sameLocations(answer.locations, rooms)) {
+          return 'an appointment in ${_describeLocations(answer.locations)}';
+        }
+        if (!_organisedBy(answer, me)) {
+          return 'an appointment that is not organised by $me';
+        }
+        return null;
+      },
+    );
+  }
+
+  /// Moves [meeting], an own appointment ([planMeeting]), to the period from
+  /// [from] to [to], or to whole days with [wholeDay], as [planMeeting]
+  /// takes them, and returns it as the planner holds it after the change.
+  /// When it is in that period already, it sends nothing and returns it as
+  /// read.
+  ///
+  /// Before it sends anything, it reads the appointment again (its detail)
+  /// and refuses with a [SmartschoolPlannerWriteRefusedError]:
+  /// - one that is not organised by the authenticated user
+  ///   ([PlannerWriteRefusalReason.notOwn]);
+  /// - one whose capabilities do not allow it (`canUserEdit` and
+  ///   `canUserReschedule`, [PlannerWriteRefusalReason.notAllowed]);
+  /// - one that reaches others than the authenticated user: extra
+  ///   participants or invite statuses, extra organisers besides the user,
+  ///   or another calendar than the user's own
+  ///   ([PlannerWriteRefusalReason.sharedMeeting]): the change may reach
+  ///   them (an invite, a notice), and was not tried;
+  /// - one that repeats ([PlannerWriteRefusalReason.recurring]): the web
+  ///   client asks whether a change is for one occurrence, the following
+  ///   ones or all of them, which was not tried.
+  ///
+  /// An appointment that is gone (also one in the trash) throws a
+  /// [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-meetings/{platformId}/{id}/reschedule` with
+  /// `{"period": {"dateTimeFrom", "dateTimeTo", "wholeDay"}}` (tried live,
+  /// 2026-12-08: to other hours, to a whole day and to two whole days; the
+  /// planner answered `200` with the appointment). The change sets a value,
+  /// so it is retried once after logging in again, as a read is. When the
+  /// answer is not the appointment in the period asked for (or no usable
+  /// answer comes in), this throws a [SmartschoolPlannerSaveUnconfirmedError]:
+  /// read the appointment again ([getDetail]) before trying again.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [meeting] is
+  /// not a [PlannedElementType.meeting], or for a period [planMeeting]
+  /// refuses.
+  Future<PlannedElementDetail> rescheduleMeeting(
+    PlannedElement meeting, {
+    required DateTime from,
+    required DateTime to,
+    bool wholeDay = false,
+  }) async {
+    const operation = 'rescheduleMeeting';
+    _checkMeeting(meeting);
+    final period = _OwnPeriod.checked(from, to, wholeDay: wholeDay);
+    final me = await _ownUserId();
+    final current = await _detail(
+      meeting.typeName,
+      meeting.platformId,
+      meeting.id,
+    );
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const [
+      'canUserEdit',
+      'canUserReschedule',
+    ]);
+    _refuseUnlessOwnMeeting(operation, current, me);
+    if (period.problemOf(current) == null) return current;
+    final what = _describe(current);
+    return _write(
+      operation,
+      path:
+          '$_apiPath/${Uri.encodeComponent(current.typeName)}/'
+          '${current.platformId}/${Uri.encodeComponent(current.id)}/'
+          'reschedule',
+      body: {'period': period.toWire()},
+      change: 'the reschedule of $what ${period.describe()}',
+      retryAfterLogin: true,
+      unconfirmed:
+          'It may or may not have been rescheduled: read the appointment '
+          'again (getDetail) before trying again.',
+      problemOf: (answer) {
+        if (answer.id.toLowerCase() != current.id.toLowerCase()) {
+          return 'element ${answer.id}';
+        }
+        final problem = period.problemOf(answer);
+        return problem == null ? null : 'an appointment $problem';
+      },
+    );
+  }
+
+  /// Gives [meeting], an own appointment ([planMeeting]), the [locations]
+  /// (#268): rooms of the school, such as the [PlannedElement.locations] of
+  /// a timetable slot, and text locations ([PlannerLocation.text]), in place
+  /// of those it has; none removes them. Returns it as the planner holds it
+  /// after the change. When it has those locations already (in any order),
+  /// it sends nothing and returns it as read.
+  ///
+  /// A room puts the appointment in the room's calendar, which those who
+  /// look at the room's planner see, and a room it no longer has no longer
+  /// lists it (seen live, 2026-12-10); see [planMeeting].
+  ///
+  /// Before it sends anything, it reads the appointment again (its detail)
+  /// and refuses it as [rescheduleMeeting] does, but with `canUserEdit` and
+  /// `canUserChangeLocations` as the capabilities it needs: one that is not
+  /// the user's own, that the planner does not let the user change, that
+  /// reaches others or that repeats. One that is gone (also one in the
+  /// trash) throws a [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-meetings/{platformId}/{id}/change-locations` with
+  /// `{"locations": [...]}`, each location as [planMeeting] sends it (tried
+  /// live, 2026-12-10: to no location, to a text location and to a room and
+  /// a text location; the planner answered `200` with the appointment). The
+  /// change sets a value, so it is retried once after logging in again, as
+  /// a read is. When the answer is not the appointment with those locations
+  /// (in any order), or no usable answer comes in, this throws a
+  /// [SmartschoolPlannerSaveUnconfirmedError]: read the appointment again
+  /// ([getDetail]) before trying again.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [meeting] is
+  /// not a [PlannedElementType.meeting], or [locations] holds a room without
+  /// an ID or a text location whose text is empty or longer than 255
+  /// characters (the web client's limit).
+  Future<PlannedElementDetail> changeMeetingLocations(
+    PlannedElement meeting,
+    Iterable<PlannerLocation> locations,
+  ) async {
+    const operation = 'changeMeetingLocations';
+    _checkMeeting(meeting);
+    final rooms = _checkedLocations(locations);
+    final me = await _ownUserId();
+    final current = await _detail(
+      meeting.typeName,
+      meeting.platformId,
+      meeting.id,
+    );
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const [
+      'canUserEdit',
+      'canUserChangeLocations',
+    ]);
+    _refuseUnlessOwnMeeting(operation, current, me);
+    if (_sameLocations(current.locations, rooms)) return current;
+    final what = _describe(current);
+    return _write(
+      operation,
+      path:
+          '$_apiPath/${Uri.encodeComponent(current.typeName)}/'
+          '${current.platformId}/${Uri.encodeComponent(current.id)}/'
+          'change-locations',
+      body: {
+        'locations': [for (final location in rooms) _locationBody(location)],
+      },
+      change:
+          'the change of the locations of $what to '
+          '${_describeLocations(rooms)}',
+      retryAfterLogin: true,
+      unconfirmed:
+          'It may or may not have been changed: read the appointment again '
+          '(getDetail) before trying again.',
+      problemOf: (answer) {
+        if (answer.id.toLowerCase() != current.id.toLowerCase()) {
+          return 'element ${answer.id}';
+        }
+        return _sameLocations(answer.locations, rooms)
+            ? null
+            : 'an appointment in ${_describeLocations(answer.locations)}';
+      },
+    );
+  }
+
+  /// Moves [meeting], an own appointment ([planMeeting]), to the planner's
+  /// trash, as the planner's "delete" of one appointment does. Afterwards
+  /// the planner answers its detail with `404` and the own calendar no
+  /// longer lists it (tried live, 2026-12-08), nor does the calendar of a
+  /// room it had (tried live, 2026-12-10, #268). The planner keeps what is in
+  /// its trash for 30 days; the service does not read, restore or empty the
+  /// trash.
+  ///
+  /// Before it sends anything, it reads the appointment again (its detail)
+  /// and refuses it as [rescheduleMeeting] does, but with `canUserTrash` as
+  /// the capability it needs: one that is not the user's own, that the
+  /// planner does not let the user trash, that reaches others (whom the
+  /// trash may notify) or that repeats. One that is gone (also one trashed
+  /// already) throws a [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-meetings/{platformId}/{id}/trash` without a body
+  /// (answered `200` with `[]`), **once**: never again after logging in
+  /// again. It then reads the detail again and returns when the planner
+  /// answers it with `404`; else, or when the answer is not a list, this
+  /// throws a [SmartschoolPlannerSaveUnconfirmedError]: read it again
+  /// ([getDetail]) before trying again. The planner's `DELETE` (which
+  /// deletes for good) is never sent.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [meeting] is
+  /// not a [PlannedElementType.meeting].
+  Future<void> trashMeeting(PlannedElement meeting) async {
+    const operation = 'trashMeeting';
+    _checkMeeting(meeting);
+    final me = await _ownUserId();
+    final current = await _detail(
+      meeting.typeName,
+      meeting.platformId,
+      meeting.id,
+    );
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const ['canUserTrash']);
+    _refuseUnlessOwnMeeting(operation, current, me);
+    await _trash(operation, current, kind: 'appointment');
+  }
+
+  /// The privacy of an appointment that those who may see the user's
+  /// calendar see (the planner's default).
+  static const _standardPrivacy = 'standard';
+
+  /// The privacy of an appointment that those who may see the user's
+  /// calendar do not see (the form's "Privé").
+  static const _privatePrivacy = 'private';
+
+  /// Throws an [ArgumentError] unless [meeting] is an appointment.
+  static void _checkMeeting(PlannedElement meeting) {
+    if (meeting.type == PlannedElementType.meeting) return;
+    throw ArgumentError.value(
+      meeting,
+      'meeting',
+      'is a ${meeting.typeName}, not an appointment (planned-meetings)',
+    );
+  }
+
+  /// The longest text of a text location: the web client's limit (it cuts
+  /// a longer one off).
+  static const _maxLocationText = 255;
+
+  /// [locations] as a write sends them (#268): each once (a room by its
+  /// platform and ID, a text location by its text, without the white space
+  /// around it), in their order.
+  ///
+  /// Throws an [ArgumentError] for a room without an ID, or a text location
+  /// whose text is empty or longer than [_maxLocationText] characters.
+  static List<PlannerLocation> _checkedLocations(
+    Iterable<PlannerLocation> locations,
+  ) {
+    final seen = <String>{};
+    final checked = <PlannerLocation>[];
+    for (final location in locations) {
+      final PlannerLocation sent;
+      if (location.isText) {
+        final text = location.title.trim();
+        if (text.isEmpty) {
+          throw ArgumentError.value(
+            location,
+            'locations',
+            'holds a text location without a text',
+          );
+        }
+        if (text.length > _maxLocationText) {
+          throw ArgumentError.value(
+            location,
+            'locations',
+            'holds a text location longer than $_maxLocationText characters',
+          );
+        }
+        sent = text == location.title
+            ? location
+            : PlannerLocation.text(text, platformId: location.platformId);
+      } else {
+        if (location.id.trim().isEmpty) {
+          throw ArgumentError.value(
+            location,
+            'locations',
+            'holds a room without an ID',
+          );
+        }
+        sent = location;
+      }
+      if (seen.add(_locationKey(sent))) checked.add(sent);
+    }
+    return checked;
+  }
+
+  /// What tells [location] apart from other locations, as the planner's web
+  /// client compares them: a room by its platform and ID, a text location
+  /// by its text.
+  static String _locationKey(PlannerLocation location) => location.isText
+      ? 'text ${location.title.trim()}'
+      : 'room ${location.platformId}_${location.id.trim().toLowerCase()}';
+
+  /// Whether [a] and [b] are the same locations, in any order.
+  static bool _sameLocations(
+    Iterable<PlannerLocation> a,
+    Iterable<PlannerLocation> b,
+  ) {
+    final keysOfA = {for (final location in a) _locationKey(location)};
+    final keysOfB = {for (final location in b) _locationKey(location)};
+    return keysOfA.length == keysOfB.length && keysOfA.containsAll(keysOfB);
+  }
+
+  /// [locations] for a message: their titles, or `no location`.
+  static String _describeLocations(Iterable<PlannerLocation> locations) {
+    if (locations.isEmpty) return 'no location';
+    return [
+      for (final location in locations)
+        location.isText
+            ? 'text "${location.title}"'
+            : 'room ${location.title.isEmpty ? location.id : location.title}',
+    ].join(', ');
+  }
+
+  /// Refuses [meeting], an appointment of the authenticated user [me] read
+  /// again, when it reaches others than [me] or repeats (#266): the change
+  /// of such an appointment was not tried.
+  static void _refuseUnlessOwnMeeting(
+    String operation,
+    PlannedElementDetail meeting,
+    String me,
+  ) {
+    final raw = meeting.raw;
+    final calendars = raw['calendars'];
+    final shared = [
+      if (_namesOthers(raw['extraParticipants'], me)) 'extra participants',
+      if (_namesOthers(raw['inviteStatuses'], me)) 'invite statuses',
+      if (_namesOthers(raw['extraOrganisers'], me)) 'other organisers',
+      if (calendars != null &&
+          (calendars is! List ||
+              calendars.any(
+                (calendar) =>
+                    calendar is! Map ||
+                    calendar['type'] != PlannerCalendarType.user.wireName ||
+                    calendar['userId'] != me,
+              )))
+        'other calendars than your own',
+    ];
+    if (shared.isNotEmpty) {
+      throw SmartschoolPlannerWriteRefusedError(
+        '$operation: ${_describe(meeting)} reaches others than you '
+        '(${shared.join(', ')}): a change of it may reach them, and was not '
+        'tried. Nothing was sent.',
+        reason: PlannerWriteRefusalReason.sharedMeeting,
+        element: meeting,
+      );
+    }
+    final repeats = [raw['repeatOptions'], raw['recurrence']].any(
+      (part) => switch (part) {
+        null => false,
+        Map() => part.values.any((value) => value != null),
+        List() => part.isNotEmpty,
+        _ => true,
+      },
+    );
+    if (repeats) {
+      throw SmartschoolPlannerWriteRefusedError(
+        '$operation: ${_describe(meeting)} repeats: a change of a repeated '
+        'appointment was not tried. Nothing was sent.',
+        reason: PlannerWriteRefusalReason.recurring,
+        element: meeting,
+      );
+    }
+  }
+
+  /// Whether [part] of an appointment, a list of users or a map of such
+  /// lists (`{"users": [...], "groups": [...]}`), names anyone but [me]: a
+  /// user with another ID, a group, or anything in a shape the service
+  /// does not know.
+  static bool _namesOthers(Object? part, String me) => switch (part) {
+    null => false,
+    List() => part.any((item) => (item is Map ? item['id'] : item) != me),
+    Map() => part.values.any((value) => _namesOthers(value, me)),
+    _ => true,
+  };
+
+  // ---------------------------------------------------------------------------
+  // Own to-do's
+  // ---------------------------------------------------------------------------
+
+  /// The icon [addToDo] gives a to-do when the caller names none
+  /// (`icon_fill_flag`): the icon the planner's web client gives a new to-do,
+  /// which the create was tried with.
+  static const defaultToDoIcon = 'icon_fill_flag';
+
+  /// The colour [addToDo] gives a to-do when the caller names none
+  /// (`tangerine-500`): the web client's default colour of a to-do
+  /// (`tangerine`) at the tint it sends a new one with, which the create was
+  /// tried with.
+  static const defaultToDoColor = 'tangerine-500';
+
+  /// How long a to-do of [addToDo] lasts when it is given no end: 30
+  /// minutes, the web client's default length of a to-do
+  /// (`defaultToDoDurationInMinutes`).
+  static const defaultToDoDuration = Duration(minutes: 30);
+
+  /// The authenticated user's own to-do's ("Eigen to-do", #267) whose date
+  /// falls in the period from [from] to [to], in the planner's order, done
+  /// ones too: [PlannedElement.isResolved] tells whether one is done.
+  ///
+  /// The same as [getPlannedElements] of [ownCalendar] with
+  /// [PlannedElementType.toDo]: `GET planned-elements/user/{id}?from=&to=`
+  /// with `types=planned-to-dos`, the request with which the planner's web
+  /// client fills its to-do column (it asks for the user's assignments and
+  /// lesson cluster assignments in the same request, which this leaves out).
+  /// A new to-do is in the list at once, and a done one stays in it (tried
+  /// live, 2026-12-08); [getPlannedElements] without [PlannedElementType]s
+  /// lists the to-do's of the period too, among the other elements. [from]
+  /// and [to] go out as for [getPlannedElements].
+  ///
+  /// The list does not hold a to-do's info: read it with [getDetail]
+  /// ([PlannedElementDetail.publicInfo]). A to-do that is pinned to the top
+  /// of the web client's column ([PlannedElement.pinned]) is only in the
+  /// list of its own period: the column reads the pinned ones with a request
+  /// of their own (`planned-elements/pinned`), which the service does not
+  /// send.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [to] is
+  /// before [from].
+  Future<List<PlannedElement>> getToDos({
+    required DateTime from,
+    required DateTime to,
+  }) async {
+    _checkPeriod(from, to);
+    return getPlannedElements(
+      await ownCalendar(),
+      from: from,
+      to: to,
+      types: const {PlannedElementType.toDo},
+    );
+  }
+
+  /// Adds an own to-do ("Eigen to-do" in the planner's `+` menu,
+  /// `planned-to-dos`, #267) to the authenticated user's own planner: a
+  /// task for the user, such as handing in grades, shown in the planner's
+  /// to-do column on its date. Returns the to-do: a new element of type
+  /// [PlannedElementType.toDo], organised by the authenticated user, not
+  /// done ([PlannedElement.isResolved] `false`).
+  ///
+  /// - [name] goes out without the white space around it;
+  /// - [from] is its date and time, which a to-do always has in the
+  ///   planner (its web client sends no to-do without one); [to] its end,
+  ///   [defaultToDoDuration] after [from] when it is `null`, as in the web
+  ///   client. Both go out as [formatDateTime] writes them; [to] must be
+  ///   after [from];
+  /// - with [wholeDay], only the dates of [from] and [to] count (in the
+  ///   local time of this machine; [to] `null` is the day of [from]): the
+  ///   to-do takes the whole days from the one to the other, from
+  ///   `00:00:00` of the first to `23:59:59` of the last, which the planner
+  ///   keeps (tried live);
+  /// - [publicInfo] is its info (HTML, `""` for none, sent as given): a
+  ///   to-do has no other info ([PlannedElementDetail.info] and
+  ///   [PlannedElementDetail.privateInfo] stay `""`);
+  /// - [icon] is its icon ([defaultToDoIcon] by default), and [color] its
+  ///   colour, a colour of the planner and a tint ([defaultToDoColor] by
+  ///   default).
+  ///
+  /// **No one else is in a to-do.** The create names no organisers,
+  /// participants, courses or calendars; the planner makes the
+  /// authenticated user its only organiser, and its answer has no
+  /// participants, calendars, extra participants or privacy, unlike an
+  /// appointment ([planMeeting]) (seen live, 2026-12-08). Whether another
+  /// account can see the to-do in the user's planner was not tried.
+  ///
+  /// Sends `POST planned-to-dos/` with the body the planner's web client
+  /// builds for a new to-do: no organisers, participants or courses, the
+  /// period (without a deadline), the name, the public info, the icon, the
+  /// colour, and no weblinks or reservations (tried live, 2026-12-08, in the
+  /// developer's own planner, timed and for a whole day: the planner
+  /// answered `201` with the to-do, and the own planner listed it at once).
+  /// A to-do linked to a lesson or assignment (the web client's to-do of an
+  /// element, `linkedPlannedElement`) is not made. The create is sent
+  /// **once**, never again after logging in again: a second one would add a
+  /// second to-do. When the planner's answer is not a to-do of the
+  /// authenticated user with [name], in the period asked for (or no usable
+  /// answer comes in), this throws a [SmartschoolPlannerSaveUnconfirmedError]:
+  /// look for the to-do with [getToDos] before trying again; **calling this
+  /// again adds another to-do** when the first one was made.
+  ///
+  /// The to-do is marked done with [resolveToDo] and not done again with
+  /// [unresolveToDo], renamed with [renameElement], its info changed with
+  /// [changePublicInfo], and moved to the planner's trash with [trashToDo].
+  /// Not covered: rescheduling it, its icon and colour once made, pinning
+  /// it, reminders, attachments, weblinks and reservations, a to-do linked
+  /// to another element, and the user's colour of all to-do's (the web
+  /// client's `planned-to-dos/change-user-color` and
+  /// `user-settings/save/todo`, which change the user's settings).
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [name] or
+  /// [icon] is empty, [color] is not a colour and a tint (`tangerine-500`),
+  /// [to] is not after [from], or, with [wholeDay], the day of [to] is
+  /// before that of [from].
+  Future<PlannedElementDetail> addToDo({
+    required String name,
+    required DateTime from,
+    DateTime? to,
+    bool wholeDay = false,
+    String publicInfo = '',
+    String icon = defaultToDoIcon,
+    String color = defaultToDoColor,
+  }) async {
+    const operation = 'addToDo';
+    final title = name.trim();
+    if (title.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'is empty');
+    }
+    if (icon.trim().isEmpty) {
+      throw ArgumentError.value(icon, 'icon', 'is empty');
+    }
+    if (!_colorTint.hasMatch(color)) {
+      throw ArgumentError.value(
+        color,
+        'color',
+        'is not a colour of the planner and a tint, such as tangerine-500',
+      );
+    }
+    final period = _OwnPeriod.checked(
+      from,
+      to ?? (wholeDay ? from : from.add(defaultToDoDuration)),
+      wholeDay: wholeDay,
+    );
+    final me = await _ownUserId();
+    final what = 'to-do "$title" ${period.describe()}';
+    return _write(
+      operation,
+      path: '$_apiPath/${PlannedElementType.toDo.wireName}/',
+      ok: const {200, 201},
+      body: {
+        'organisers': const <String, Object>{},
+        'participants': {
+          'groups': const <Object>[],
+          'users': const <Object>[],
+          'userRoles': const <Object>[],
+        },
+        'courses': const <Object>[],
+        'period': period.toWire(),
+        'name': title,
+        'publicInfo': publicInfo,
+        'icon': icon,
+        'color': color,
+        'weblinks': const <Object>[],
+        'reservations': const <Object>[],
+      },
+      change: 'the creation of $what',
+      retryAfterLogin: false,
+      unconfirmed:
+          'It may or may not have been made: look for it among the own '
+          "to-do's (getToDos) before trying again; trying again adds another "
+          'to-do if it was made.',
+      problemOf: (answer) {
+        if (answer.type != PlannedElementType.toDo) {
+          return 'a ${answer.typeName} instead of a to-do';
+        }
+        if ((answer.name ?? '').trim() != title) {
+          return 'a to-do named "${answer.name ?? ''}" instead of "$title"';
+        }
+        final periodProblem = period.problemOf(answer);
+        if (periodProblem != null) return 'a to-do $periodProblem';
+        if (!_organisedBy(answer, me)) {
+          return 'a to-do that is not organised by $me';
+        }
+        return null;
+      },
+    );
+  }
+
+  /// Marks [toDo], an own to-do ([addToDo], [getToDos]), as done, as the
+  /// check mark of the planner's to-do column does, and returns it as the
+  /// planner holds it after the change ([PlannedElement.isResolved] `true`).
+  /// When it is done already, it sends nothing and returns it as read.
+  ///
+  /// Before it sends anything, it reads the to-do again (its detail) and
+  /// refuses with a [SmartschoolPlannerWriteRefusedError] one that is not
+  /// organised by the authenticated user
+  /// ([PlannerWriteRefusalReason.notOwn]) or that the planner does not let
+  /// the user mark (`canUserResolve`, [PlannerWriteRefusalReason.notAllowed]),
+  /// as the web client requires. A to-do that is gone (also one in the
+  /// trash) throws a [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-to-dos/{platformId}/{id}/resolve` without a body
+  /// (tried live, 2026-12-08: the planner answered `200` with the to-do,
+  /// `resolvedStatus` `resolved`). It sets a state (the planner answered a
+  /// second `unresolve` with `200` too), so it is retried once after
+  /// logging in again, as a read is. When the answer is not the to-do done
+  /// (or no usable answer comes in), this throws a
+  /// [SmartschoolPlannerSaveUnconfirmedError]: read the to-do again
+  /// ([getDetail]) before trying again.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [toDo] is not
+  /// a [PlannedElementType.toDo] (an assignment is marked done in the web
+  /// client too; that was not tried).
+  Future<PlannedElementDetail> resolveToDo(PlannedElement toDo) =>
+      _resolveToDo('resolveToDo', toDo, done: true);
+
+  /// Marks [toDo], an own to-do that is done, as not done again, and
+  /// returns it as the planner holds it after the change
+  /// ([PlannedElement.isResolved] `false`). When it is not done, it sends
+  /// nothing and returns it as read.
+  ///
+  /// Sends `POST planned-to-dos/{platformId}/{id}/unresolve` without a body
+  /// (tried live, 2026-12-08: answered `200` with the to-do, `resolvedStatus`
+  /// `unresolved`), after the checks of [resolveToDo]; it throws what
+  /// [resolveToDo] throws.
+  Future<PlannedElementDetail> unresolveToDo(PlannedElement toDo) =>
+      _resolveToDo('unresolveToDo', toDo, done: false);
+
+  /// Moves [toDo], an own to-do ([addToDo]), done or not, to the planner's
+  /// trash, as the planner's "delete" of a to-do does. Afterwards the
+  /// planner answers its detail with `404` and [getToDos] no longer lists it
+  /// (tried live, 2026-12-08, also on a done to-do). The planner keeps what
+  /// is in its trash for 30 days; the service does not read, restore or
+  /// empty the trash.
+  ///
+  /// Before it sends anything, it reads the to-do again (its detail) and
+  /// refuses one that is not the user's own
+  /// ([PlannerWriteRefusalReason.notOwn]) or that the planner does not let
+  /// the user trash (`canUserTrash`, [PlannerWriteRefusalReason.notAllowed]).
+  /// One that is gone (also one trashed already) throws a
+  /// [SmartschoolPlannedElementNotFoundError].
+  ///
+  /// Sends `POST planned-to-dos/{platformId}/{id}/trash` without a body
+  /// (answered `200` with `[]`), **once**: never again after logging in
+  /// again. It then reads the detail again and returns when the planner
+  /// answers it with `404`; else, or when the answer is not a list, this
+  /// throws a [SmartschoolPlannerSaveUnconfirmedError]: read it again
+  /// ([getDetail]) before trying again. The planner's `DELETE` (which
+  /// deletes for good) is never sent.
+  ///
+  /// Throws an [ArgumentError], without sending anything, when [toDo] is not
+  /// a [PlannedElementType.toDo].
+  Future<void> trashToDo(PlannedElement toDo) async {
+    const operation = 'trashToDo';
+    _checkToDo(toDo);
+    final me = await _ownUserId();
+    final current = await _detail(toDo.typeName, toDo.platformId, toDo.id);
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const ['canUserTrash']);
+    await _trash(operation, current, kind: 'to-do');
+  }
+
+  /// A colour of the planner and a tint, as an element's `color` holds it
+  /// (`tangerine-500`, `aqua-200`).
+  static final _colorTint = RegExp(r'^[A-Za-z]+-\d+$');
+
+  /// The `resolvedStatus` of a to-do that is done.
+  static const _resolved = 'resolved';
+
+  /// The `resolvedStatus` of a to-do that is not done.
+  static const _unresolved = 'unresolved';
+
+  /// Throws an [ArgumentError] unless [toDo] is a to-do.
+  static void _checkToDo(PlannedElement toDo) {
+    if (toDo.type == PlannedElementType.toDo) return;
+    throw ArgumentError.value(
+      toDo,
+      'toDo',
+      'is a ${toDo.typeName}, not a to-do (planned-to-dos)',
+    );
+  }
+
+  /// Marks [toDo] as done ([done]) or not done, for [resolveToDo] and
+  /// [unresolveToDo]: reads it again, checks it, and sends `resolve` or
+  /// `unresolve` unless it is in that state already.
+  Future<PlannedElementDetail> _resolveToDo(
+    String operation,
+    PlannedElement toDo, {
+    required bool done,
+  }) async {
+    _checkToDo(toDo);
+    final me = await _ownUserId();
+    final current = await _detail(toDo.typeName, toDo.platformId, toDo.id);
+    _refuseUnlessOwn(operation, current, me);
+    _refuseUnlessCapable(operation, current, const ['canUserResolve']);
+    if (current.isResolved == done) return current;
+    final status = done ? _resolved : _unresolved;
+    return _write(
+      operation,
+      path:
+          '$_apiPath/${Uri.encodeComponent(current.typeName)}/'
+          '${current.platformId}/${Uri.encodeComponent(current.id)}/'
+          '${done ? 'resolve' : 'unresolve'}',
+      body: null,
+      change: 'the mark of ${_describe(current)} as ${done ? '' : 'not '}done',
+      retryAfterLogin: true,
+      unconfirmed:
+          'It may or may not have been marked: read the to-do again '
+          '(getDetail) before trying again.',
+      problemOf: (answer) {
+        if (answer.id.toLowerCase() != current.id.toLowerCase()) {
+          return 'element ${answer.id}';
+        }
+        if (answer.isResolved != done) {
+          return 'a to-do whose resolvedStatus is '
+              '"${answer.resolvedStatus ?? 'none'}" instead of "$status"';
+        }
+        return null;
+      },
+    );
+  }
+
   /// Moves [current], an element read again and checked, to the planner's
   /// trash with `POST {plannedElementType}/{platformId}/{id}/trash`, sent
   /// once, and returns once its detail is gone (`404`). [kind] names the
@@ -2434,8 +3353,9 @@ class PlannerService {
   /// user's own and that its capabilities hold `canUserEdit` and
   /// [capability]. Sends nothing when [valueOf] the element read is [value]
   /// already, and confirms the change by [valueOf] the answer, both as
-  /// [same] compares them (`==` by default; [_sameHtml] for an info). Retried
-  /// once after logging in again: the change sets a value.
+  /// [same] compares them (`==` by default; [sameInfo] for an info). Retried
+  /// once after logging in again: the change sets a value. An appointment
+  /// must also reach no one else and not repeat ([_refuseUnlessOwnMeeting]).
   Future<PlannedElementDetail> _edit(
     String operation,
     PlannedElement element, {
@@ -2455,6 +3375,9 @@ class PlannerService {
     );
     _refuseUnlessOwn(operation, current, me);
     _refuseUnlessCapable(operation, current, ['canUserEdit', capability]);
+    if (current.type == PlannedElementType.meeting) {
+      _refuseUnlessOwnMeeting(operation, current, me);
+    }
     if (same(valueOf(current), value)) return current;
     final what = _describe(current);
     return _write(
@@ -2480,9 +3403,9 @@ class PlannerService {
     );
   }
 
-  /// Sends the write [body] to [path] (with [query]) and returns the element
-  /// of the planner's answer, which must have one of the HTTP statuses [ok],
-  /// once [problemOf] finds nothing wrong with it.
+  /// Sends the write [body] (none when `null`) to [path] (with [query]) and
+  /// returns the element of the planner's answer, which must have one of the
+  /// HTTP statuses [ok], once [problemOf] finds nothing wrong with it.
   ///
   /// A session that Smartschool refuses (an
   /// [SmartschoolAuthenticationError]) is thrown as it is: the write was not
@@ -2491,7 +3414,7 @@ class PlannerService {
   Future<PlannedElementDetail> _write(
     String operation, {
     required String path,
-    required Map<String, Object?> body,
+    required Map<String, Object?>? body,
     required String change,
     required bool retryAfterLogin,
     required String unconfirmed,
@@ -2639,18 +3562,38 @@ class PlannerService {
   /// Whether [a] and [b] are the same text, character for character.
   static bool _sameText(String a, String b) => a == b;
 
-  /// Whether [a] and [b] are the same HTML: the same text, or the same once
-  /// each is parsed as an HTML fragment and written out again (#155).
+  /// Whether [a] and [b] are the same info of a planned element, as
+  /// [changePublicInfo] and [changePrivateInfo] compare one (#155, #250):
+  /// the same text, or the same once each is parsed as an HTML fragment and
+  /// written out again.
+  ///
+  /// The edits use it twice: when the element read before the write holds
+  /// an info that is the same as the one asked for, they send nothing and
+  /// return the element as read; and the planner's answer confirms the
+  /// change when its info is the same. The return value is the element in
+  /// both cases, so a caller that wants to tell "already had that info" from
+  /// "changed" compares by this rule, not by `==` (`<br>` and `<br />` are
+  /// the same info, which the edit does not send):
+  ///
+  /// ```dart
+  /// final detail = await planner.getDetail(element);
+  /// final changes = !PlannerService.sameInfo(detail.publicInfo, newInfo);
+  /// await planner.changePublicInfo(element, newInfo); // sends only if so
+  /// ```
+  ///
+  /// The edit reads the element again itself: an info that changed in
+  /// between is compared as it is then.
   ///
   /// The planner keeps an info in its own form: it answers `&quot;`, `&#39;`
   /// and `&eacute;` as `"`, `'` and `é`, and keeps `&amp;`, `&lt;` and
   /// `&gt;` (seen live, 2026-10-27). Written out again, a character
   /// reference that text does not need is its character (`&quot;`, `&#39;`,
   /// `&eacute;`, `&#233;`), `&`, `<` and `>` in text are `&amp;`, `&lt;` and
-  /// `&gt;`, and tags and attributes are written one way (`<BR/>` is
-  /// `<br>`), on both sides alike. Other text, or other markup, is not the
-  /// same: `&lt;b&gt;` is text, `<b>` a tag.
-  static bool _sameHtml(String a, String b) =>
+  /// `&gt;`, and tags and attributes are written one way (`<BR/>` and
+  /// `<br />` are `<br>`), on both sides alike. Other text, or other markup,
+  /// is not the same: `&lt;b&gt;` is text, `<b>` a tag. A name
+  /// ([renameElement]) is compared as it is, not by this rule.
+  static bool sameInfo(String a, String b) =>
       a == b ||
       html_parser.parseFragment(a).outerHtml ==
           html_parser.parseFragment(b).outerHtml;
@@ -2707,13 +3650,20 @@ class PlannerService {
   }
 
   /// [location] as the planner's web client sends it in a write
-  /// (`platformlName` is the web client's own spelling).
-  static Map<String, Object?> _locationBody(PlannerLocation location) => {
-    'id': location.id,
-    'platformId': location.platformId,
-    'platformlName': location.platformName,
-    'type': location.type,
-  };
+  /// (`platformlName` is the web client's own spelling): a room with its
+  /// ID, platform and type (`mini-db-item` when it has none, as the web
+  /// client sends it), a text location as its text (#268).
+  static Map<String, Object?> _locationBody(PlannerLocation location) =>
+      location.isText
+      ? {'text': location.title, 'type': PlannerLocation.textType}
+      : {
+          'id': location.id,
+          'platformId': location.platformId,
+          'platformlName': location.platformName,
+          'type': location.type.isEmpty
+              ? PlannerLocation.roomType
+              : location.type,
+        };
 
   Future<PlannedElementDetail> _detail(
     String typeName,
@@ -3186,5 +4136,94 @@ class PlannerService {
   static String _preview(String body, {int max = 160}) {
     final flat = body.replaceAll(RegExp(r'\s+'), ' ').trim();
     return flat.length <= max ? flat : '${flat.substring(0, max)}…';
+  }
+}
+
+/// The period of an own element as the caller asks for it (an appointment,
+/// [PlannerService.planMeeting] and [PlannerService.rescheduleMeeting],
+/// #266; a to-do, [PlannerService.addToDo], #267): from [from] to [to], or
+/// whole days with [wholeDay].
+class _OwnPeriod {
+  const _OwnPeriod._(this.from, this.to, this.wholeDay);
+
+  /// The period from [from] to [to], checked: [to] after [from]; with
+  /// [wholeDay], the days of [from] and [to] (in local time), from `00:00:00`
+  /// of the first to `23:59:59` of the last, the last not before the first.
+  /// Throws an [ArgumentError] for another one.
+  factory _OwnPeriod.checked(
+    DateTime from,
+    DateTime to, {
+    required bool wholeDay,
+  }) {
+    if (!wholeDay) {
+      if (!to.isAfter(from)) {
+        throw ArgumentError.value(to, 'to', 'is not after from ($from)');
+      }
+      return _OwnPeriod._(from, to, false);
+    }
+    final first = DateTime(from.year, from.month, from.day);
+    final last = DateTime(to.year, to.month, to.day);
+    if (last.isBefore(first)) {
+      throw ArgumentError.value(to, 'to', 'is a day before from ($from)');
+    }
+    return _OwnPeriod._(
+      first,
+      DateTime(last.year, last.month, last.day, 23, 59, 59),
+      true,
+    );
+  }
+
+  final DateTime from;
+  final DateTime to;
+  final bool wholeDay;
+
+  /// The first day, as the planner writes a day (`2027-05-12`).
+  String get firstDay => PlannerService.formatDate(from);
+
+  /// The last day, as the planner writes a day.
+  String get lastDay => PlannerService.formatDate(to);
+
+  /// The period as a write sends it: `{"dateTimeFrom", "dateTimeTo",
+  /// "wholeDay"}`, as [PlannerService.formatDateTime] writes the times.
+  Map<String, Object?> toWire() => {
+    'dateTimeFrom': PlannerService.formatDateTime(from),
+    'dateTimeTo': PlannerService.formatDateTime(to),
+    'wholeDay': wholeDay,
+  };
+
+  /// The period for a message.
+  String describe() => wholeDay
+      ? firstDay == lastDay
+            ? 'on $firstDay (whole day)'
+            : 'from $firstDay to $lastDay (whole days)'
+      : 'from ${PlannerService.formatDateTime(from)} to '
+            '${PlannerService.formatDateTime(to)}';
+
+  /// What is wrong with the period of [element] for this one, or `null`
+  /// when it is this one: the same moments, or, for whole days, whole days
+  /// from the same first to the same last day as the planner writes them
+  /// (it keeps an appointment's whole day at its own hours, `08:00` to
+  /// `08:30` live, and a to-do's at `00:00:00` to `23:59:59`).
+  String? problemOf(PlannedElement element) {
+    final period = element.period;
+    if (wholeDay) {
+      if (!period.wholeDay) {
+        return 'from ${period.from} to ${period.to}, not whole days';
+      }
+      final answerFrom = PlannerService._periodDay(element, 'dateTimeFrom');
+      final answerTo = PlannerService._periodDay(element, 'dateTimeTo');
+      if (answerFrom != firstDay || answerTo != lastDay) {
+        return 'over the whole days from $answerFrom to $answerTo';
+      }
+      return null;
+    }
+    if (period.wholeDay) {
+      return 'over whole days (${period.from} - ${period.to})';
+    }
+    if (!period.from.isAtSameMomentAs(from) ||
+        !period.to.isAtSameMomentAs(to)) {
+      return 'from ${period.from} to ${period.to}';
+    }
+    return null;
   }
 }

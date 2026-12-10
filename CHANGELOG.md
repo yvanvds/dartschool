@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.8 - 2026-12-10
 
 ### Can break a build
 - `PlannerWriteRefusalReason` has two new values, `sharedMeeting` and `recurring` (#266): a `switch` over it without a default must add them.

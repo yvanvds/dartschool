@@ -596,13 +596,25 @@ class PlannerCourse {
   String toString() => 'PlannerCourse($id, $name)';
 }
 
-/// A location an element takes place in: a room.
+/// A location an element takes place in: a room of the school's list of
+/// locations (`mini-db-item`), which has a calendar of its own, or a text
+/// location ([isText], #268), a free text such as `Sporthal` that the
+/// planner's location picker also takes.
 class PlannerLocation {
+  /// The [type] of a text location (`text`, #268).
+  static const textType = 'text';
+
+  /// The [type] of a room of the school's list of locations
+  /// (`mini-db-item`).
+  static const roomType = 'mini-db-item';
+
   /// The location's item ID (a UUID). Its calendar ID is
-  /// `{platformId}_{id}`: see [calendar].
+  /// `{platformId}_{id}`: see [calendar]. `""` for a text location, which
+  /// has no ID.
   final String id;
 
-  /// The platform (school) the location belongs to.
+  /// The platform (school) the location belongs to (`0` for a text location
+  /// made with [PlannerLocation.text]).
   final int platformId;
 
   /// The name of that platform (the school's name).
@@ -611,13 +623,16 @@ class PlannerLocation {
   /// The location's number, `""` when it has none.
   final String number;
 
-  /// The location's title (the room, such as `101`).
+  /// The location's title (the room, such as `101`); for a text location,
+  /// its text (the planner's `text`).
   final String title;
 
   /// The icon the planner shows for the location, or `null`.
   final String? icon;
 
-  /// The kind of location as the planner gives it (`mini-db-item`).
+  /// The kind of location as the planner gives it: [roomType]
+  /// (`mini-db-item`) for a room, [textType] (`text`) for a text location.
+  /// A write sends a location of another or no type as a room.
   final String type;
 
   /// Whether the location can be chosen for an element.
@@ -634,23 +649,65 @@ class PlannerLocation {
     this.selectable = false,
   });
 
-  factory PlannerLocation.fromJson(Map<String, dynamic> json) =>
-      PlannerLocation(
-        id: _requiredString(json, 'id', 'a location'),
-        platformId: _requiredInt(json, 'platformId', 'a location'),
+  /// A text location (#268): [text], not a room of the school's list, as
+  /// the planner's location picker takes one (`{"text", "type": "text"}`).
+  /// It shows with the element, but has no calendar of its own: no one sees
+  /// the element in a room's calendar for it.
+  const PlannerLocation.text(String text, {this.platformId = 0})
+    : id = '',
+      title = text,
+      platformName = '',
+      number = '',
+      icon = null,
+      type = textType,
+      selectable = false;
+
+  factory PlannerLocation.fromJson(Map<String, dynamic> json) {
+    final type = _optionalString(json['type']) ?? '';
+    if (type == textType) {
+      // A text location has no ID and no title, only its text (seen live,
+      // 2026-12-10, #268).
+      return PlannerLocation(
+        id: _optionalString(json['id']) ?? '',
+        platformId: _optionalInt(json['platformId']) ?? 0,
         platformName: _optionalString(json['platformName']) ?? '',
-        number: _optionalString(json['number']) ?? '',
-        title: (_optionalString(json['title']) ?? '').trim(),
-        icon: _optionalString(json['icon']),
-        type: _optionalString(json['type']) ?? '',
-        selectable: _bool(json['selectable']),
+        title: (_optionalString(json['text']) ?? '').trim(),
+        type: type,
       );
+    }
+    return PlannerLocation(
+      id: _requiredString(json, 'id', 'a location'),
+      platformId: _requiredInt(json, 'platformId', 'a location'),
+      platformName: _optionalString(json['platformName']) ?? '',
+      number: _optionalString(json['number']) ?? '',
+      title: (_optionalString(json['title']) ?? '').trim(),
+      icon: _optionalString(json['icon']),
+      type: type,
+      selectable: _bool(json['selectable']),
+    );
+  }
+
+  /// Whether this is a text location ([textType], #268): a free text, not a
+  /// room of the school's list, without an [id] or a [calendar].
+  bool get isText => type == textType;
 
   /// The planner of this location: calendar ID `{platformId}_{id}`.
-  PlannerCalendar get calendar => PlannerCalendar.location('${platformId}_$id');
+  ///
+  /// Throws a [StateError] for a text location ([isText]), which has no
+  /// calendar.
+  PlannerCalendar get calendar {
+    if (isText) {
+      throw StateError(
+        'The text location "$title" is not a room of the school: it has no '
+        'calendar.',
+      );
+    }
+    return PlannerCalendar.location('${platformId}_$id');
+  }
 
   @override
-  String toString() => 'PlannerLocation($id, $title)';
+  String toString() =>
+      isText ? 'PlannerLocation(text: $title)' : 'PlannerLocation($id, $title)';
 }
 
 /// The type of an assignment (`assignmentType`): a school's kind of test or
@@ -1100,7 +1157,9 @@ class PlannedElement {
   /// The courses the element is about.
   final List<PlannerCourse> courses;
 
-  /// The locations (rooms) of the element.
+  /// The locations of the element: rooms, and text locations
+  /// ([PlannerLocation.isText], #268), in the planner's order, which need
+  /// not be the order they were sent in.
   final List<PlannerLocation> locations;
 
   /// The type of an assignment; `null` for other elements.
@@ -1798,8 +1857,9 @@ enum PlannerWriteRefusalReason {
   /// `planLessonContent`, `replaceWithLessonContent`,
   /// `planLessonContentInto`, `renameElement`, `changePublicInfo`,
   /// `changePrivateInfo`, `clearLesson`, `trashAssignment`,
-  /// `trashPlannedLessonCluster`, `rescheduleMeeting`, `trashMeeting`,
-  /// `resolveToDo`, `unresolveToDo` and `trashToDo`.
+  /// `trashPlannedLessonCluster`, `rescheduleMeeting`,
+  /// `changeMeetingLocations`, `trashMeeting`, `resolveToDo`,
+  /// `unresolveToDo` and `trashToDo`.
   notOwn,
 
   /// The planner's capabilities of the element do not allow the change. The
@@ -1810,7 +1870,9 @@ enum PlannerWriteRefusalReason {
   /// `canUserChangePublicInfo` or `canUserChangePrivateInfo` to edit (an
   /// appointment and a to-do have no `canUserChangePrivateInfo`);
   /// `canUserEdit` to clear a lesson; `canUserEdit` and `canUserReschedule`
-  /// to reschedule an appointment; `canUserResolve` to mark a to-do as done
+  /// to reschedule an appointment; `canUserEdit` and
+  /// `canUserChangeLocations` to change its locations (#268);
+  /// `canUserResolve` to mark a to-do as done
   /// or not done; `canUserTrash` to move an assignment, a planned lesson
   /// cluster, an appointment or a to-do to the trash.
   notAllowed,
@@ -1874,17 +1936,21 @@ enum PlannerWriteRefusalReason {
   unknownLessonCluster,
 
   /// The appointment to change or move to the trash (`renameElement`,
-  /// `changePublicInfo`, `rescheduleMeeting`, `trashMeeting`, #266) reaches
+  /// `changePublicInfo`, `rescheduleMeeting`, `changeMeetingLocations`
+  /// (#268), `trashMeeting`, #266) reaches
   /// others than the authenticated user: it has extra participants or
   /// invite statuses (the planner sends extra participants an invite),
   /// extra organisers besides the user, or a calendar other than the user's
   /// own (`calendars`). A change of such an appointment may reach them, and
   /// was not tried. The error's `element` is the appointment, its `raw`
-  /// holding those parts.
+  /// holding those parts. Its locations do not count: a room puts the
+  /// appointment in the room's calendar without adding a calendar or a
+  /// participant to it (seen live, #268).
   sharedMeeting,
 
   /// The appointment to change or move to the trash (`renameElement`,
-  /// `changePublicInfo`, `rescheduleMeeting`, `trashMeeting`, #266) repeats
+  /// `changePublicInfo`, `rescheduleMeeting`, `changeMeetingLocations`
+  /// (#268), `trashMeeting`, #266) repeats
   /// (`repeatOptions`, `recurrence`): the planner's web client asks whether
   /// a change is for one occurrence, the following ones or all of them, and
   /// the change of a repeated appointment was not tried.

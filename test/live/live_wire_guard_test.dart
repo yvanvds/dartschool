@@ -808,10 +808,35 @@ class _Smartschool implements HttpClientAdapter {
   /// `METHOD path`.
   final List<String> plannerMeetingRequests = [];
 
+  /// The locations of a write ([sent]) as the planner answers them (#268):
+  /// a room with its title, a text location with its text and platform.
+  static List<Map<String, Object?>> _answeredLocations(Object? sent) => [
+    for (final location in sent is List ? sent : const <Object>[])
+      if (location is Map && location['type'] == 'text')
+        {
+          'type': 'text',
+          'text': location['text'],
+          'platformId': 49,
+          'platformName': 'Springfield Academy',
+        }
+      else if (location is Map)
+        {
+          'id': location['id'],
+          'platformId': location['platformId'],
+          'platformName': location['platformlName'],
+          'number': '',
+          'title': 'A.101',
+          'icon': '',
+          'type': location['type'],
+          'selectable': true,
+        },
+  ];
+
   /// Answers a request about own appointments (#266) as the planner does
   /// (in short): the create with the appointment in full, its detail
-  /// (`404` once trashed), its rename, public info and reschedule with the
-  /// changed appointment, and the trash with `[]`.
+  /// (`404` once trashed), its rename, public info, reschedule and
+  /// locations (#268) with the changed appointment, and the trash with
+  /// `[]`.
   ResponseBody _plannedMeetingAnswer(RequestOptions options) {
     const json = 'application/json';
     const api = '/planner/api/v1/planned-meetings/';
@@ -840,12 +865,15 @@ class _Smartschool implements HttpClientAdapter {
         },
         'extraParticipants': {'users': <Object>[]},
         'inviteStatuses': <Object>[],
+        'locations': _answeredLocations(body['locations']),
+        'reservations': <Object>[],
         'capabilities': {
           'canUserTrash': true,
           'canUserEdit': true,
           'canUserRename': true,
           'canUserChangePublicInfo': true,
           'canUserReschedule': true,
+          'canUserChangeLocations': true,
         },
         'privacy': body['privacy'],
         'plannedElementType': 'planned-meetings',
@@ -872,6 +900,8 @@ class _Smartschool implements HttpClientAdapter {
         meeting['publicInfo'] = meeting['info'] = body['newInfo'];
       case 'reschedule':
         meeting['period'] = {...body['period'] as Map, 'deadline': false};
+      case 'change-locations':
+        meeting['locations'] = _answeredLocations(body['locations']);
     }
     return _answer(jsonEncode(meeting), contentType: json);
   }
@@ -3851,12 +3881,29 @@ void main() {
         'courses': [
           {'id': 'cccc0001-0000-4000-8000-000000000000'},
         ],
-        'locations': [
-          {'id': 'room-1'},
+        'reservations': [
+          {'id': 'rrrr0001-0000-4000-8000-000000000000', 'capacity': 1},
         ],
       }.entries) {
         await refused(create(body(extra: {reach.key: reach.value})));
       }
+      // A room the run did not find free (#268).
+      await refused(
+        create(
+          body(
+            extra: {
+              'locations': [
+                {
+                  'id': 'room-1',
+                  'platformId': 49,
+                  'platformlName': 'Springfield Academy',
+                  'type': 'mini-db-item',
+                },
+              ],
+            },
+          ),
+        ),
+      );
       await refused(
         create(
           body(
@@ -3931,6 +3978,7 @@ void main() {
         for (var i = 0; i < 2; i++)
           contains('in another calendar than the own one only'),
         for (var i = 0; i < 5; i++) contains('reaches others than the own'),
+        contains('nor a room the run found free'),
         contains('that repeats'),
         contains('that is not private'),
         contains('sooner than 28 days from today'),
@@ -3943,11 +3991,154 @@ void main() {
         contains('with more than a new info'),
         contains('sooner than 28 days from today'),
         for (var i = 0; i < 2; i++)
-          contains('never its privacy, participants, locations or calendars'),
+          contains('never its privacy, participants or calendars'),
         contains('changes nothing in the planner'),
         for (var i = 0; i < 2; i++)
           contains('which this run did not make (or trashed already)'),
       ]);
+    });
+
+    group('its locations (#268)', () {
+      /// A room of the school as PlannerService sends one.
+      Map<String, Object?> room(String id) => {
+        'id': id,
+        'platformId': 49,
+        'platformlName': 'Springfield Academy',
+        'type': 'mini-db-item',
+      };
+
+      /// A text location as PlannerService sends one.
+      Map<String, Object?> text(String text) => {'text': text, 'type': 'text'};
+
+      const freeRoom = 'B0000000-0000-4000-8000-000000000041';
+      const otherRoom = 'b0000000-0000-4000-8000-000000000042';
+
+      test('lets out a create with a text location after the run and a room '
+          'the run found free, and the change of its locations to none, to '
+          'a text location and back to the room', () async {
+        final server = _Smartschool(replyForm: _replyFormFromOwn);
+        final (client, guard) = await _guardedClient(server, own: false);
+        guard.own = plannerOwn;
+        guard.allowMeetingRoom(freeRoom);
+        expect(guard.meetingRooms, {freeRoom.toLowerCase()});
+        final planner = PlannerService(client);
+        final now = DateTime.now();
+        final room = PlannerLocation(
+          id: freeRoom.toLowerCase(),
+          platformId: 49,
+          platformName: 'Springfield Academy',
+          title: 'A.101',
+          type: PlannerLocation.roomType,
+        );
+        final lokaal = PlannerLocation.text(_meetingName('lokaal'));
+
+        final made = await planner.planMeeting(
+          name: _meetingName('afspraak'),
+          from: DateTime(now.year, now.month, now.day + 35, 13, 40),
+          to: DateTime(now.year, now.month, now.day + 35, 15, 20),
+          private: true,
+          locations: [room, lokaal],
+        );
+        expect(made.locations.map((l) => l.title), ['A.101', lokaal.title]);
+        final none = await planner.changeMeetingLocations(made, const []);
+        expect(none.locations, isEmpty);
+        final texted = await planner.changeMeetingLocations(none, [lokaal]);
+        expect(texted.locations.single.isText, isTrue);
+        final roomed = await planner.changeMeetingLocations(texted, [room]);
+        expect(roomed.locations.single.id, room.id);
+        await planner.trashMeeting(roomed);
+
+        final path = '$api/49/${made.id}';
+        expect(server.plannerMeetingRequests, [
+          'POST $api/',
+          for (var i = 0; i < 3; i++) ...[
+            'GET $path',
+            'POST $path/change-locations',
+          ],
+          'GET $path',
+          'POST $path/trash',
+          'GET $path',
+        ]);
+        expect(guard.plannedMeetingsMade, isEmpty);
+        expect(guard.violations, isEmpty);
+      });
+
+      test(
+        'refuses a room the run did not find free, a text location '
+        "without the run's tag, a location with more than PlannerService "
+        'sends or of another kind, a change of the locations with more than '
+        'its locations, and of an appointment the run did not make',
+        () async {
+          final server = _Smartschool(replyForm: _replyFormFromOwn);
+          final (client, guard) = await _guardedClient(server, own: false);
+          guard.own = plannerOwn;
+          guard.allowMeetingRoom(freeRoom);
+          final dio = _dio(server, guard);
+          Future<void> refused(Future<Object?> write) =>
+              expectLater(write, throwsA(anything));
+          Future<Response<String>> create(List<Object?> locations) =>
+              dio.post<String>(
+                '$api/',
+                data: body(extra: {'locations': locations}),
+              );
+          Future<Response<String>> change(String id, Object? data) =>
+              dio.post<String>('$api/49/$id/change-locations', data: data);
+          const otherId = 'aaaa0009-0000-4000-8000-000000000000';
+
+          await refused(create([room(otherRoom)]));
+          await refused(create([text('Sporthal')]));
+          await refused(
+            create([
+              {...room(freeRoom), 'title': 'A.101'},
+            ]),
+          );
+          await refused(
+            create([
+              {'id': freeRoom, 'platformId': 49, 'type': 'online'},
+            ]),
+          );
+          final made = await create([
+            room(freeRoom),
+            text(_meetingName('lokaal')),
+          ]);
+          final id = (jsonDecode(made.data!) as Map)['id'] as String;
+          await refused(
+            change(id, {
+              'locations': [room(otherRoom)],
+            }),
+          );
+          await refused(
+            change(id, {
+              'locations': [text('Sporthal')],
+            }),
+          );
+          await refused(
+            change(id, {
+              'locations': [room(freeRoom)],
+              'privacy': 'standard',
+            }),
+          );
+          await refused(change(otherId, {'locations': <Object>[]}));
+          await change(id, {'locations': <Object>[]});
+          await dio.post<String>('$api/49/$id/trash');
+          await refused(change(id, {'locations': <Object>[]}));
+
+          expect(server.plannerMeetingRequests, [
+            'POST $api/',
+            'POST $api/49/$id/change-locations',
+            'POST $api/49/$id/trash',
+          ]);
+          expect(_violations(guard), [
+            for (var i = 0; i < 4; i++)
+              contains('nor a room the run found free (allowMeetingRoom)'),
+            for (var i = 0; i < 2; i++)
+              contains('nor a room the run found free (allowMeetingRoom)'),
+            contains('with more than its locations'),
+            for (var i = 0; i < 2; i++)
+              contains('which this run did not make (or trashed already)'),
+          ]);
+        },
+      );
     });
   });
 

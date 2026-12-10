@@ -1,13 +1,18 @@
 // The live own appointment of the run (#266): a private appointment
 // ("Afspraak", `planned-meetings`) named after the run, made with
-// PlannerService.planMeeting in the own calendar on a Saturday far ahead;
-// found in the own calendar with getPlannedElements and read back with
-// getDetail; renamed and its public info changed with renameElement and
-// changePublicInfo (changePrivateInfo is refused, as an appointment has no
-// private info); moved to the whole Sunday and back to hours on the
-// Saturday with rescheduleMeeting; and moved to the planner's trash again
-// with trashMeeting, after which its detail is 404 and the weekend is as
-// before. Against the live planner of credentials.yml.
+// PlannerService.planMeeting in the own calendar on a Saturday far ahead,
+// with a text location named after the run (#268); found in the own
+// calendar with getPlannedElements and read back with getDetail; renamed
+// and its public info changed with renameElement and changePublicInfo
+// (changePrivateInfo is refused, as an appointment has no private info);
+// given a room of the own timetable that is free that weekend with
+// changeMeetingLocations, which the room's calendar then lists, without
+// locations, which it no longer does, and the room again (#268); moved to
+// the whole Sunday and back to hours on the Saturday with
+// rescheduleMeeting; and moved to the planner's trash again with
+// trashMeeting, after which its detail is 404 and the weekend is as
+// before, in the own calendar and in the room's. Against the live planner
+// of credentials.yml.
 //
 // **Opt-in twice**: local and on demand only, as messages_live_test.dart
 // (see there and dart_test.yaml), and only with
@@ -23,13 +28,17 @@
 //
 // The weekend is the first one five weeks ahead or later; the run checks
 // that its appointment is the only element that appears in it and that the
-// weekend is as before once it is in the trash. LiveWireGuard
-// (support/live_wire_guard.dart) refuses on the wire a create that is not
-// private, not in the own calendar only, with participants, organisers,
-// courses, locations or repeats, without the run's tag, sooner than four
-// weeks from today or over more than a week, a second create, and any
-// change but the rename, public info, reschedule and trash of the
-// appointment the run made. At the end, also when a test failed, it moves
+// weekend is as before once it is in the trash. The room is one that an
+// element of the own planner of the coming two weeks takes place in, and
+// whose calendar lists nothing that weekend (the room tests skip when
+// there is none); the run lets LiveWireGuard know it (allowMeetingRoom).
+// LiveWireGuard (support/live_wire_guard.dart) refuses on the wire a create
+// that is not private, not in the own calendar only, with participants,
+// organisers, courses, reservations or repeats, with another location than
+// a text after the run or that room, without the run's tag, sooner than
+// four weeks from today or over more than a week, a second create, and any
+// change but the rename, public info, reschedule, locations and trash of
+// the appointment the run made. At the end, also when a test failed, it moves
 // the appointment to the trash if it is not there yet. As every live run,
 // it takes the lock of the session first, logs in at most once, and prints
 // no credential, no cookie and no name.
@@ -78,6 +87,13 @@ void main() {
       /// The IDs of the weekend's elements before the create.
       late Set<String> before;
 
+      /// A room of the own timetable that is free in the weekend (#268), or
+      /// `null` when the coming two weeks name none.
+      PlannerLocation? room;
+
+      /// The text location of the run (#268).
+      late PlannerLocation lokaal;
+
       /// What the run made.
       PlannedElementDetail? meeting;
       var trashed = false;
@@ -101,6 +117,28 @@ void main() {
       Set<String> ids(List<PlannedElement> elements) => {
         for (final element in elements) element.id,
       };
+
+      /// The elements of [location]'s calendar in the weekend (#268).
+      Future<List<PlannedElement>> roomWeekend(PlannerLocation location) =>
+          planner.getPlannedElements(
+            location.calendar,
+            from: saturday,
+            to: on(sunday, 23, 59).add(const Duration(seconds: 59)),
+          );
+
+      /// The elements of [location]'s calendar in the weekend, read until
+      /// [settled] holds for them, at most about 30 seconds.
+      Future<List<PlannedElement>> roomWeekendUntil(
+        PlannerLocation location,
+        bool Function(List<PlannedElement> elements) settled,
+      ) async {
+        var elements = await roomWeekend(location);
+        for (var i = 0; i < 15 && !settled(elements); i++) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          elements = await roomWeekend(location);
+        }
+        return elements;
+      }
 
       /// The weekend's elements, read until [settled] holds for them (the
       /// list may lag behind a change for a few seconds), at most about 30
@@ -131,6 +169,28 @@ void main() {
         );
         sunday = DateTime(saturday.year, saturday.month, saturday.day + 1);
         before = ids(await weekend());
+        lokaal = PlannerLocation.text(name('lokaal'));
+
+        // A room an element of the own planner takes place in in the coming
+        // two weeks, whose calendar lists nothing in the weekend (#268).
+        final soon = await planner.getPlannedElements(
+          own,
+          from: on(today, 0),
+          to: on(today, 0).add(const Duration(days: 14)),
+        );
+        final rooms = <String, PlannerLocation>{
+          for (final element in soon)
+            for (final location in element.locations)
+              if (!location.isText && location.id.isNotEmpty)
+                location.id.toLowerCase(): location,
+        };
+        for (final candidate in rooms.values.take(5)) {
+          if ((await roomWeekend(candidate)).isEmpty) {
+            room = candidate;
+            run.guard.allowMeetingRoom(candidate.id);
+            break;
+          }
+        }
       });
 
       tearDownAll(() async {
@@ -153,9 +213,13 @@ void main() {
           from: from,
           to: to,
           private: true,
+          locations: [lokaal],
         );
 
         expect(made.type, PlannedElementType.meeting);
+        expect(made.locations, hasLength(1));
+        expect(made.locations.single.isText, isTrue);
+        expect(made.locations.single.title, lokaal.title);
         expect(made.name, name('afspraak'));
         expect(made.isPrivate, isTrue);
         expect(made.period.wholeDay, isFalse);
@@ -220,6 +284,51 @@ void main() {
         );
       });
 
+      test('changeMeetingLocations gives it a free room of the own timetable, '
+          'which the room\'s calendar lists; without locations it no longer '
+          'does; and the room again (#268)', () async {
+        final made = done(meeting);
+        final free = room;
+        if (free == null) {
+          markTestSkipped(
+            'no room of the own planner of the coming two weeks is free in '
+            'the weekend',
+          );
+          return;
+        }
+
+        final roomed = await planner.changeMeetingLocations(made, [
+          free,
+          lokaal,
+        ]);
+        expect(
+          {for (final location in roomed.locations) location.title},
+          {free.title, lokaal.title},
+        );
+        expect(roomed.raw['reservations'], isEmpty);
+        expect(
+          ids(
+            await roomWeekendUntil(
+              free,
+              (elements) => ids(elements).contains(made.id),
+            ),
+          ),
+          {made.id},
+        );
+
+        final none = await planner.changeMeetingLocations(roomed, const []);
+        expect(none.locations, isEmpty);
+        expect(
+          await roomWeekendUntil(free, (elements) => elements.isEmpty),
+          isEmpty,
+        );
+
+        final again = meeting = await planner.changeMeetingLocations(none, [
+          free,
+        ]);
+        expect(again.locations.single.id.toLowerCase(), free.id.toLowerCase());
+      });
+
       test('rescheduleMeeting moves it to the whole Sunday and back to hours '
           'on the Saturday', () async {
         final made = done(meeting);
@@ -265,6 +374,13 @@ void main() {
           (elements) => !ids(elements).contains(made.id),
         );
         expect(ids(elements), before);
+        final free = room;
+        if (free != null) {
+          expect(
+            await roomWeekendUntil(free, (elements) => elements.isEmpty),
+            isEmpty,
+          );
+        }
       });
     },
   );

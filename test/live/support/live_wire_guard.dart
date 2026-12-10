@@ -149,14 +149,16 @@
 //   {id}/trash`), until Smartschool answered it; and, for the opt-in live
 //   test of #266, the create of a private appointment named after the run
 //   (`planned-meetings/`, PlannerService.planMeeting) in the own calendar
-//   only, without participants, organisers, courses, locations,
-//   reservations, weblinks or repeats, over at most a week that starts at
-//   least minPlanAheadDays from today, at most maxPlannedMeetings of them,
-//   and the rename (to a name after the run), the change of the public
-//   info, the reschedule (as far ahead) and the move to the trash of an
-//   appointment the run made (`planned-meetings/{platformId}/{id}/rename`,
-//   `change-public-info`, `reschedule`, `trash`), until Smartschool
-//   answered its trash; and, for the opt-in live test of #267, the create
+//   only, without participants, organisers, courses, reservations, weblinks
+//   or repeats, with no locations but a text location after the run and a
+//   room the run checked was free (allowMeetingRoom, #268), over at most a
+//   week that starts at least minPlanAheadDays from today, at most
+//   maxPlannedMeetings of them, and the rename (to a name after the run),
+//   the change of the public info, the reschedule (as far ahead), the change
+//   of the locations (to such locations, #268) and the move to the trash of
+//   an appointment the run made (`planned-meetings/{platformId}/{id}/
+//   rename`, `change-public-info`, `reschedule`, `change-locations`,
+//   `trash`), until Smartschool answered its trash; and, for the opt-in live test of #267, the create
 //   of an own to-do named after the run (`planned-to-dos/`,
 //   PlannerService.addToDo), without organisers, participants, courses,
 //   reservations or weblinks, over at most a week that starts at least
@@ -699,6 +701,20 @@ class LiveWireGuard extends Interceptor {
   /// The IDs of the own appointments the run made and did not move to the
   /// trash (#266).
   Set<String> get plannedMeetingsMade => Set.unmodifiable(_plannedMeetingsMade);
+
+  /// The rooms the run's own appointment may have (#268): their IDs, in
+  /// lower case, as [allowMeetingRoom] added them.
+  final Set<String> _meetingRooms = {};
+
+  /// Lets the run's own appointment have the room with the ID [roomId]
+  /// (#268): a room of the school that the live test found free in the
+  /// period it writes in (the room's calendar lists nothing there), so that
+  /// the appointment shows in no calendar of a room that others use then.
+  void allowMeetingRoom(String roomId) =>
+      _meetingRooms.add(roomId.trim().toLowerCase());
+
+  /// The rooms [allowMeetingRoom] added, in lower case (#268).
+  Set<String> get meetingRooms => Set.unmodifiable(_meetingRooms);
 
   /// The own to-do's the run made, as Smartschool answered their creates,
   /// and did not move to the trash yet (#267): their IDs, in lower case.
@@ -1818,9 +1834,10 @@ class LiveWireGuard extends Interceptor {
   static const _plannedMeetings = '/planner/api/v1/planned-meetings/';
 
   /// A change of an own appointment: `{platformId}/{id}/{action}` after
-  /// [_plannedMeetings], for the changes the live suite sends (#266).
+  /// [_plannedMeetings], for the changes the live suite sends (#266, #268).
   static final _plannedMeetingChange = RegExp(
-    r'^\d+/([^/]+)/(rename|change-public-info|reschedule|trash)$',
+    r'^\d+/([^/]+)/(rename|change-public-info|reschedule|change-locations|'
+    r'trash)$',
   );
 
   /// The keys of the create of an own appointment, as
@@ -1922,14 +1939,14 @@ class LiveWireGuard extends Interceptor {
 
   /// Why the POST to `planned-meetings/{rest}` with the JSON body [data]
   /// may not go out, or `null` (#266): the create of the run's appointment,
-  /// and its rename, public info, reschedule and trash.
+  /// and its rename, public info, reschedule, locations (#268) and trash.
   String? _meetingRefusal(String rest, Object? data) {
     if (rest.isEmpty) return _planMeetingRefusal(data);
     final change = _plannedMeetingChange.firstMatch(rest);
     if (change == null) {
       return 'it sends planned-meetings/$rest: the live suite changes an '
-          'appointment only by its rename, public info, reschedule and trash '
-          '(never its privacy, participants, locations or calendars)';
+          'appointment only by its rename, public info, reschedule, locations '
+          'and trash (never its privacy, participants or calendars)';
     }
     final id = change.group(1)!;
     if (!_plannedMeetingsMade.contains(id.toLowerCase())) {
@@ -1952,9 +1969,42 @@ class LiveWireGuard extends Interceptor {
             ? null
             : 'it changes the public info of the run\'s appointment with '
                   'more than a new info';
+      case 'change-locations':
+        final locations = only('locations');
+        return locations is List
+            ? _meetingLocationsRefusal(locations)
+            : 'it changes the locations of the run\'s appointment with more '
+                  'than its locations';
       default:
         return _meetingPeriodRefusal(only('period'));
     }
+  }
+
+  /// Why the [locations] of the run's own appointment, in a create or in a
+  /// change of its locations, may not go out, or `null` (#268): each must
+  /// be a text location whose text starts with the run's tag, or a room
+  /// that [allowMeetingRoom] added, as PlannerService sends them.
+  String? _meetingLocationsRefusal(Object? locations) {
+    if (locations == null) return null;
+    if (locations is! List) return 'it sends locations that are not a list';
+    for (final location in locations) {
+      final ok = switch (location) {
+        {'type': 'text', 'text': final String text} =>
+          location.length == 2 && text.startsWith(_meetingTagged),
+        {'type': 'mini-db-item', 'id': final String id} =>
+          location.keys.every(
+                const {'id', 'platformId', 'platformlName', 'type'}.contains,
+              ) &&
+              _meetingRooms.contains(id.trim().toLowerCase()),
+        _ => false,
+      };
+      if (!ok) {
+        return 'it gives the run\'s appointment a location that is neither '
+            'a text location that starts with "$_meetingTagged" nor a room '
+            'the run found free (allowMeetingRoom)';
+      }
+    }
+    return null;
   }
 
   /// Why the create of an own appointment with the JSON body [data] may not
@@ -1997,14 +2047,15 @@ class LiveWireGuard extends Interceptor {
       'participants',
       'courses',
       'extraParticipants',
-      'locations',
       'reservations',
       'weblinks',
     ].every((key) => empty(data[key]))) {
       return 'it plans an appointment that reaches others than the own '
-          'account (participants, organisers, courses, locations, '
-          'reservations or weblinks)';
+          'account (participants, organisers, courses, reservations or '
+          'weblinks)';
     }
+    final locations = _meetingLocationsRefusal(data['locations']);
+    if (locations != null) return locations;
     if (!empty(data['repeatOptions'])) {
       return 'it plans an appointment that repeats';
     }

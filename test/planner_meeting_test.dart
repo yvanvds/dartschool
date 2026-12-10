@@ -2,7 +2,10 @@
 // `planned-meetings`) to the own planner, changing it and moving it to the
 // planner's trash (`PlannerService.planMeeting`, `rescheduleMeeting`,
 // `trashMeeting`, and the edits of #87, `renameElement`, `changePublicInfo`,
-// on an appointment), and `PlannedElement.isPrivate`.
+// on an appointment), and `PlannedElement.isPrivate`; and for issue #268,
+// its locations: rooms and text locations in `planMeeting`, and
+// `PlannerService.changeMeetingLocations`, and a text location as the
+// planner gives one (`PlannerLocation.isText`).
 //
 // The answers below are written by hand in the shape of the live planner
 // API, as the developer's own planner answered it on 2026-12-08 (two test
@@ -17,12 +20,28 @@
 //       `[]`; the detail is 404 afterwards
 //   - GET  .../planned-elements/user/{id}?from=&to= lists it at once, with
 //       its `privacy`
+// and on 2026-12-10 (#268, one test appointment, far ahead, moved to the
+// trash again):
+//   - POST .../planned-meetings/ with `locations` (a room as
+//       `{"id","platformId","platformlName","type":"mini-db-item"}`) -> 201
+//       with the room in the element's shape (`title`, `number`, `icon`,
+//       `selectable`), `reservations` empty, the own calendar only, and
+//       `canUserChangeLocations`
+//   - POST .../planned-meetings/{platformId}/{id}/change-locations with
+//       `{"locations": [...]}` -> 200 with the appointment; a text location
+//       (`{"text","type":"text"}`) comes back as
+//       `{"type":"text","text","platformId","platformName"}`, without an ID,
+//       and text locations come first
+//   - GET  .../planned-elements/location/{platformId}_{id}?from=&to= (the
+//       room's calendar) lists the appointment while it has the room, and
+//       no longer once the room is taken away or the appointment is trashed
 // with fakes for every name, picture, user and element ID and every text
 // ("Jan Janssens" is the authenticated user `4069_1001_0`, "Wim Willems" a
 // colleague). The capabilities are trimmed to the flags that matter. The
 // answers the planner did not give live (an appointment with extra
 // participants, of a colleague, repeated, unusable answers) are made up from
-// those.
+// those. The rooms (`A.101`, `A.102`) and the text location (`Sporthal`)
+// are made up too.
 //
 // The fake Smartschool answers only the requests each test scripts (and the
 // login chain), and fails the test on any other request: `DELETE`,
@@ -60,6 +79,10 @@ const _meetingId = 'e0000000-0000-4000-8000-000000000031';
 const _otherId = 'e0000000-0000-4000-8000-000000000032';
 const _assignmentId = 'e0000000-0000-4000-8000-000000000033';
 
+/// Two rooms of the school (#268).
+const _roomId = 'b0000000-0000-4000-8000-000000000041';
+const _otherRoomId = 'b0000000-0000-4000-8000-000000000042';
+
 const _api = '/planner/api/v1';
 const _createPath = '$_api/planned-meetings/';
 const _meetingPath = '$_api/planned-meetings/4069/$_meetingId';
@@ -75,8 +98,10 @@ const _changePublic = 'POST $_meetingPath/change-public-info';
 const _changePrivate = 'POST $_meetingPath/change-private-info';
 const _reschedule = 'POST $_meetingPath/reschedule';
 const _trash = 'POST $_meetingPath/trash';
+const _changeLocations = 'POST $_meetingPath/change-locations';
 const _readOther = 'GET $_otherPath';
 const _readWeek = 'GET $_weekPath';
+const _readRoom = 'GET $_api/planned-elements/location/4069_$_roomId';
 
 /// The login chain that a refused request starts (see
 /// session_login_chain_retry_test.dart).
@@ -114,6 +139,7 @@ const _meeting =
     '"attachments":[],"capabilities":{"canUserTrash":true,'
     '"canUserDelete":true,"canUserEdit":true,"canUserChangePublicInfo":true,'
     '"canUserReplace":false,"canUserReschedule":true,'
+    '"canUserChangeLocations":true,'
     '"canUserChangePrivacy":true,"canUserRename":true,'
     '"canUserChangeIcon":true,"canUserSeeProperties":{"id":true,'
     '"name":true,"info":true,"publicInfo":true,"period":true,'
@@ -164,6 +190,66 @@ const _assignment =
 /// The values the tests create the appointment with: those of [_meeting].
 const _name = 'Toezicht examens';
 
+/// The rooms [_roomId] and [_otherRoomId] as an element names them, such as
+/// a timetable slot (#268).
+const _room = PlannerLocation(
+  id: _roomId,
+  platformId: 4069,
+  platformName: 'Springfield Academy',
+  title: 'A.101',
+  type: 'mini-db-item',
+  selectable: true,
+);
+const _otherRoom = PlannerLocation(
+  id: _otherRoomId,
+  platformId: 4069,
+  platformName: 'Springfield Academy',
+  title: 'A.102',
+  type: 'mini-db-item',
+  selectable: true,
+);
+
+/// A text location (#268).
+const _sporthal = PlannerLocation.text('Sporthal');
+
+/// [location] as a write sends it (#268).
+Map<String, Object?> _sent(PlannerLocation location) => location.isText
+    ? {'text': location.title, 'type': 'text'}
+    : {
+        'id': location.id,
+        'platformId': location.platformId,
+        'platformlName': location.platformName,
+        'type': 'mini-db-item',
+      };
+
+/// [location] as the planner answers it in an element (#268): a room in
+/// full, a text location with its text and platform only.
+Map<String, Object?> _answered(PlannerLocation location) => location.isText
+    ? {
+        'type': 'text',
+        'text': location.title,
+        'platformId': 4069,
+        'platformName': 'Springfield Academy',
+      }
+    : {
+        'id': location.id,
+        'platformId': location.platformId,
+        'platformName': location.platformName,
+        'number': '',
+        'title': location.title,
+        'icon': '',
+        'type': 'mini-db-item',
+        'selectable': true,
+      };
+
+/// [json], an appointment, with [locations] as the planner answers them.
+String _at(String json, List<PlannerLocation> locations) => _with(
+  json,
+  changes: {
+    'locations': [for (final location in locations) _answered(location)],
+  },
+);
+
 /// 13:40 and 15:20 on 18 January 2027 in Belgium (`+01:00`).
 final _from = DateTime.utc(2027, 1, 18, 12, 40);
 final _to = DateTime.utc(2027, 1, 18, 14, 20);
@@ -203,13 +289,15 @@ PlannedElement _listed(String json) =>
     PlannerService.parsePlannedElements(jsonDecode('[$json]')).single;
 
 /// The body the planner's web client sends to create an appointment (as
-/// tried live), with [name], [period], [publicInfo], [privacy] and [icon].
+/// tried live), with [name], [period], [publicInfo], [privacy], [icon] and
+/// [locations] (as a write sends them).
 Map<String, Object?> _createBody({
   String name = _name,
   required Map<String, Object?> period,
   String publicInfo = '',
   String privacy = 'standard',
   String icon = 'businesspeople2',
+  List<Map<String, Object?>> locations = const [],
 }) => {
   'organisers': <String, Object?>{},
   'participants': {
@@ -224,7 +312,7 @@ Map<String, Object?> _createBody({
   'publicInfo': publicInfo,
   'icon': icon,
   'weblinks': <Object>[],
-  'locations': <Object>[],
+  'locations': locations,
   'reservations': <Object>[],
   'calendars': [
     {'type': 'user', 'userId': _me},
@@ -607,6 +695,39 @@ void main() {
         isNull,
       );
     });
+
+    test('a text location, which has no ID, is read with its text as its '
+        'title, next to a room (#268)', () {
+      // The planner gives a text location as {type, text, platformId,
+      // platformName}: reading one threw for its missing ID before #268.
+      final json = _at(_meeting, [_sporthal, _room]);
+      for (final element in [
+        _listed(json),
+        PlannerService.parsePlannedElementDetail(jsonDecode(json)),
+      ]) {
+        final [text, room] = element.locations;
+        expect(text.isText, isTrue);
+        expect(text.type, PlannerLocation.textType);
+        expect(text.title, 'Sporthal');
+        expect(text.id, '');
+        expect(text.platformId, 4069);
+        expect(text.toString(), 'PlannerLocation(text: Sporthal)');
+        expect(() => text.calendar, throwsStateError);
+        expect(room.isText, isFalse);
+        expect(room.id, _roomId);
+        expect(room.title, 'A.101');
+        expect(room.calendar, PlannerCalendar.location('4069_$_roomId'));
+      }
+    });
+
+    test('PlannerLocation.text makes a text location', () {
+      expect(_sporthal.isText, isTrue);
+      expect(_sporthal.title, 'Sporthal');
+      expect(_sporthal.id, '');
+      expect(_sporthal.platformId, 0);
+      expect(_sporthal.type, 'text');
+      expect(_room.isText, isFalse);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -960,6 +1081,163 @@ void main() {
   });
 
   // ---------------------------------------------------------------------------
+  // planMeeting with locations (#268)
+  // ---------------------------------------------------------------------------
+
+  group('PlannerService.planMeeting with locations (#268)', () {
+    test('sends the rooms and text locations as the web client does, each '
+        'once and without the white space around a text; an answer that '
+        'gives them in another order confirms it', () async {
+      final (server, planner) = await serve({
+        _create: [
+          _json(_at(_meeting, [_sporthal, _room]), status: 201),
+        ],
+      });
+
+      final meeting = await planner.planMeeting(
+        name: _name,
+        from: _from,
+        to: _to,
+        locations: [
+          _room,
+          const PlannerLocation.text('  Sporthal '),
+          _room,
+          _sporthal,
+        ],
+      );
+
+      expect(
+        server.one(_create).body,
+        _createBody(
+          period: _timed,
+          locations: [_sent(_room), _sent(_sporthal)],
+        ),
+      );
+      expect(server.plannerPosts, [_create]);
+      expect(meeting.locations.map((location) => location.title), [
+        'Sporthal',
+        'A.101',
+      ]);
+    });
+
+    test('a room without a type goes out as a mini-db-item; a room of a '
+        'timetable slot as it is', () async {
+      const bare = PlannerLocation(
+        id: _roomId,
+        platformId: 4069,
+        platformName: 'Springfield Academy',
+        title: 'A.101',
+      );
+      final (server, planner) = await serve({
+        _create: [
+          _json(_at(_meeting, [_room]), status: 201),
+        ],
+      });
+
+      await planner.planMeeting(
+        name: _name,
+        from: _from,
+        to: _to,
+        locations: [bare],
+      );
+
+      expect((server.one(_create).body! as Map<String, dynamic>)['locations'], [
+        _sent(_room),
+      ]);
+    });
+
+    group('refuses before sending anything', () {
+      final cases = <String, PlannerLocation>{
+        'a room without an ID': const PlannerLocation(
+          id: ' ',
+          platformId: 4069,
+          title: 'A.101',
+        ),
+        'a text location without a text': const PlannerLocation.text('  '),
+        'a text location longer than 255 characters': PlannerLocation.text(
+          'x' * 256,
+        ),
+      };
+      for (final MapEntry(key: name, value: location) in cases.entries) {
+        test(name, () async {
+          final (server, planner) = await serve({});
+
+          await expectLater(
+            planner.planMeeting(
+              name: _name,
+              from: _from,
+              to: _to,
+              locations: [_room, location],
+            ),
+            throwsA(
+              isA<ArgumentError>().having((e) => e.name, 'name', 'locations'),
+            ),
+          );
+          expect(server.log, isEmpty);
+        });
+      }
+
+      test('a text location of 255 characters goes out', () async {
+        final long = PlannerLocation.text('x' * 255);
+        final (server, planner) = await serve({
+          _create: [
+            _json(_at(_meeting, [long]), status: 201),
+          ],
+        });
+
+        await planner.planMeeting(
+          name: _name,
+          from: _from,
+          to: _to,
+          locations: [long],
+        );
+        expect(server.plannerPosts, [_create]);
+      });
+    });
+
+    group('an answer without the locations asked for does not confirm the '
+        'create', () {
+      final answers = <String, (List<PlannerLocation>, String)>{
+        'no location': (const [], 'an appointment in no location'),
+        'another room': ([_otherRoom], 'an appointment in room A.102'),
+        'the room only': ([_room], 'an appointment in room A.101'),
+        'another text': (
+          [_room, const PlannerLocation.text('Turnzaal')],
+          'text "Turnzaal"',
+        ),
+      };
+      for (final MapEntry(key: name, value: (locations, message))
+          in answers.entries) {
+        test(name, () async {
+          final (server, planner) = await serve({
+            _create: [_json(_at(_meeting, locations), status: 201)],
+          });
+
+          await expectLater(
+            planner.planMeeting(
+              name: _name,
+              from: _from,
+              to: _to,
+              locations: [_room, _sporthal],
+            ),
+            throwsA(
+              _unconfirmed(
+                allOf(
+                  contains('in room A.101, text "Sporthal"'),
+                  contains(message),
+                  contains('look for it in the own calendar'),
+                ),
+                statusCode: 201,
+              ),
+            ),
+          );
+          expect(server.plannerPosts, [_create]);
+        });
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // rescheduleMeeting
   // ---------------------------------------------------------------------------
 
@@ -1145,6 +1423,219 @@ void main() {
   });
 
   // ---------------------------------------------------------------------------
+  // changeMeetingLocations (#268)
+  // ---------------------------------------------------------------------------
+
+  group('PlannerService.changeMeetingLocations (#268)', () {
+    test('reads the appointment again and sends the locations to '
+        'planned-meetings/{platformId}/{id}/change-locations, as the web '
+        'client does', () async {
+      final (server, planner) = await serve({
+        _readMeeting: [_json(_meeting)],
+        _changeLocations: [
+          _json(_at(_meeting, [_sporthal, _room])),
+        ],
+      });
+
+      final changed = await planner.changeMeetingLocations(_listed(_meeting), [
+        _room,
+        _sporthal,
+      ]);
+
+      expect(server.plannerLog, [_readMeeting, _changeLocations]);
+      final change = server.one(_changeLocations);
+      expect(change.query, isEmpty);
+      expect(change.body, {
+        'locations': [_sent(_room), _sent(_sporthal)],
+      });
+      expect(changed.id, _meetingId);
+      expect(changed.locations.map((location) => location.title), [
+        'Sporthal',
+        'A.101',
+      ]);
+    });
+
+    test('no locations takes them away', () async {
+      final (server, planner) = await serve({
+        _readMeeting: [
+          _json(_at(_meeting, [_room, _sporthal])),
+        ],
+        _changeLocations: [_json(_meeting)],
+      });
+
+      final changed = await planner.changeMeetingLocations(
+        _listed(_meeting),
+        const [],
+      );
+
+      expect(server.one(_changeLocations).body, {'locations': <Object>[]});
+      expect(changed.locations, isEmpty);
+    });
+
+    test('one room for another', () async {
+      final (server, planner) = await serve({
+        _readMeeting: [
+          _json(_at(_meeting, [_room])),
+        ],
+        _changeLocations: [
+          _json(_at(_meeting, [_otherRoom])),
+        ],
+      });
+
+      final changed = await planner.changeMeetingLocations(_listed(_meeting), [
+        _otherRoom,
+      ]);
+
+      expect(server.one(_changeLocations).body, {
+        'locations': [_sent(_otherRoom)],
+      });
+      expect(changed.locations.single.id, _otherRoomId);
+    });
+
+    test('sends nothing when the appointment has those locations already, '
+        'in any order, a room in another case, a text with white space '
+        'around it; and none for an appointment without any', () async {
+      final (server, planner) = await serve({
+        _readMeeting: [
+          _json(_at(_meeting, [_sporthal, _room])),
+          _json(_meeting),
+        ],
+      });
+
+      final same = await planner.changeMeetingLocations(_listed(_meeting), [
+        const PlannerLocation(
+          id: 'B0000000-0000-4000-8000-000000000041',
+          platformId: 4069,
+          title: 'A.101',
+        ),
+        const PlannerLocation.text(' Sporthal'),
+      ]);
+      expect(same.locations, hasLength(2));
+      final none = await planner.changeMeetingLocations(
+        _listed(_meeting),
+        const [],
+      );
+      expect(none.locations, isEmpty);
+
+      expect(server.plannerPosts, isEmpty);
+    });
+
+    test('a refused session is retried once after logging in again: the '
+        'change sets a value', () async {
+      final (server, planner) = await serve({
+        _readMeeting: [_json(_meeting)],
+        _changeLocations: [
+          _toLogin,
+          _json(_at(_meeting, [_room])),
+        ],
+      });
+
+      await planner.changeMeetingLocations(_listed(_meeting), [_room]);
+
+      expect(server.log.sublist(server.log.indexOf(_changeLocations)), [
+        _changeLocations,
+        ..._login,
+        _changeLocations,
+      ]);
+    });
+
+    test(
+      'an answer without the locations asked for is not confirmed',
+      () async {
+        final (server, planner) = await serve({
+          _readMeeting: [_json(_meeting)],
+          _changeLocations: [
+            _json(_at(_meeting, [_otherRoom])),
+          ],
+        });
+
+        await expectLater(
+          planner.changeMeetingLocations(_listed(_meeting), [_room]),
+          throwsA(
+            _unconfirmed(
+              allOf(
+                contains('changeMeetingLocations'),
+                contains(
+                  'the change of the locations of planned-meetings $_meetingId',
+                ),
+                contains('to room A.101'),
+                contains('an appointment in room A.102'),
+                contains('read the appointment again'),
+              ),
+              statusCode: 200,
+            ),
+          ),
+        );
+        expect(server.plannerPosts, [_changeLocations]);
+      },
+    );
+
+    test('another element in the answer is not confirmed', () async {
+      final (_, planner) = await serve({
+        _readMeeting: [_json(_meeting)],
+        _changeLocations: [
+          _json(_at(_with(_meeting, changes: {'id': _otherId}), [_room])),
+        ],
+      });
+
+      await expectLater(
+        planner.changeMeetingLocations(_listed(_meeting), [_room]),
+        throwsA(_unconfirmed(contains('element $_otherId'))),
+      );
+    });
+
+    test('an appointment the planner does not let the user give locations '
+        '(no canUserChangeLocations)', () async {
+      final (server, planner) = await serve({
+        _readMeeting: [
+          _json(
+            _with(_meeting, capabilities: {'canUserChangeLocations': false}),
+          ),
+        ],
+      });
+
+      await expectLater(
+        planner.changeMeetingLocations(_listed(_meeting), [_room]),
+        throwsA(
+          _refused(
+            contains('canUserChangeLocations not set'),
+            reason: PlannerWriteRefusalReason.notAllowed,
+            flags: ['canUserChangeLocations'],
+          ),
+        ),
+      );
+      expect(server.plannerPosts, isEmpty);
+    });
+
+    test('locations it refuses, and an element that is not an appointment: '
+        'an ArgumentError, before anything is sent', () async {
+      final (server, planner) = await serve({});
+
+      await expectLater(
+        planner.changeMeetingLocations(_listed(_meeting), [
+          const PlannerLocation.text(''),
+        ]),
+        throwsA(
+          isA<ArgumentError>().having((e) => e.name, 'name', 'locations'),
+        ),
+      );
+      await expectLater(
+        planner.changeMeetingLocations(_listed(_assignment), [_room]),
+        throwsA(
+          isA<ArgumentError>()
+              .having((e) => e.name, 'name', 'meeting')
+              .having(
+                (e) => e.message,
+                'message',
+                contains('not an appointment'),
+              ),
+        ),
+      );
+      expect(server.log, isEmpty);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // trashMeeting
   // ---------------------------------------------------------------------------
 
@@ -1294,6 +1785,8 @@ void main() {
             from: DateTime.utc(2027, 1, 19, 12, 40),
             to: DateTime.utc(2027, 1, 19, 14, 20),
           ),
+          'changeMeetingLocations': (planner, meeting) =>
+              planner.changeMeetingLocations(meeting, [_room]),
           'trashMeeting': (planner, meeting) => planner.trashMeeting(meeting),
         };
 
@@ -1584,5 +2077,165 @@ void main() {
       _trash,
     ]);
     expect(server.log.where((l) => l.startsWith('DELETE')), isEmpty);
+  });
+
+  test('the flow of #268 against a planner that keeps its state: plan an '
+      'appointment in the room of a timetable slot, find it in the room\'s '
+      'calendar, give it a text location instead, find the room free again, '
+      'give it the room back, move it to the trash, and find the room free '
+      'and the appointment gone', () async {
+    // A planner with a timetable slot in room A.101 on the Monday and
+    // nothing in the room on the Saturday; the room's calendar lists the
+    // appointment while it has the room, as the live planner did.
+    const slotId = 'e0000000-0000-4000-8000-000000000034';
+    final slot = _at(
+      _with(
+        _assignment,
+        changes: {
+          'id': slotId,
+          'name': null,
+          'plannedElementType': 'planned-placeholders',
+          'period': {
+            'dateTimeFrom': '2027-01-18T08:25:00+01:00',
+            'dateTimeTo': '2027-01-18T09:15:00+01:00',
+            'wholeDay': false,
+            'deadline': false,
+          },
+        },
+      ),
+      [_room],
+    );
+    String? meeting;
+
+    bool inRoom() =>
+        meeting != null &&
+        (jsonDecode(meeting!)['locations'] as List).any(
+          (location) => (location as Map)['id'] == _roomId,
+        );
+
+    _Answer? planner(_Request request) {
+      final body = request.body;
+      switch (request.label) {
+        case _readWeek:
+          return _json('[${[slot, ?meeting].join(',')}]');
+        case _readRoom:
+          return _json('[${[if (inRoom()) meeting!].join(',')}]');
+        case _create:
+          final create = body! as Map<String, dynamic>;
+          expect(create['calendars'], [
+            {'type': 'user', 'userId': _me},
+          ]);
+          expect(create['reservations'], isEmpty);
+          meeting = _with(
+            _meeting,
+            changes: {
+              'name': create['name'],
+              'privacy': create['privacy'],
+              'period': {...create['period'] as Map, 'deadline': false},
+              'locations': [
+                for (final location in create['locations'] as List)
+                  if ((location as Map)['type'] == 'text')
+                    _answered(PlannerLocation.text(location['text'] as String))
+                  else if (location['id'] == _roomId)
+                    _answered(_room),
+              ],
+            },
+          );
+          return _json(meeting!, status: 201);
+        case _readMeeting:
+          return meeting == null
+              ? _json(_notFound, status: 404)
+              : _json(meeting!);
+        case _changeLocations:
+          final locations =
+              (body! as Map<String, dynamic>)['locations'] as List;
+          meeting = _at(meeting!, [
+            for (final location in locations)
+              if ((location as Map)['type'] == 'text')
+                PlannerLocation.text(location['text'] as String)
+              else if (location['id'] == _roomId)
+                _room,
+          ]);
+          return _json(meeting!);
+        case _rename:
+          meeting = _with(
+            meeting!,
+            changes: {'name': (body! as Map<String, dynamic>)['newName']},
+          );
+          return _json(meeting!);
+        case _trash:
+          meeting = null;
+          return _json('[]');
+      }
+      return null;
+    }
+
+    final (server, service) = await serve({}, respond: planner);
+    final me = await service.ownCalendar();
+    final monday = (
+      from: DateTime.utc(2027, 1, 17, 23),
+      to: DateTime.utc(2027, 1, 18, 22, 59, 59),
+    );
+    final saturday = (
+      from: DateTime.utc(2027, 1, 22, 23),
+      to: DateTime.utc(2027, 1, 23, 22, 59, 59),
+    );
+
+    // The room of the Monday's slot, free on the Saturday.
+    final timetable = await service.getPlannedElements(
+      me,
+      from: monday.from,
+      to: monday.to,
+      types: {PlannedElementType.placeholder},
+    );
+    final room = timetable.single.locations.single;
+    expect(room.id, _roomId);
+    Future<List<PlannedElement>> roomOnSaturday() => service.getPlannedElements(
+      room.calendar,
+      from: saturday.from,
+      to: saturday.to,
+    );
+    expect(await roomOnSaturday(), isEmpty);
+
+    final planned = await service.planMeeting(
+      name: '[dartschool test] Toezicht examens',
+      from: DateTime.utc(2027, 1, 23, 12, 40),
+      to: DateTime.utc(2027, 1, 23, 14, 20),
+      private: true,
+      locations: timetable.single.locations,
+    );
+    expect(planned.locations.single.title, 'A.101');
+    expect((await roomOnSaturday()).map((e) => e.id), [_meetingId]);
+
+    final texted = await service.changeMeetingLocations(planned, [_sporthal]);
+    expect(texted.locations.single.isText, isTrue);
+    expect(await roomOnSaturday(), isEmpty);
+
+    final roomed = await service.changeMeetingLocations(texted, [room]);
+    expect(roomed.locations.single.id, _roomId);
+    expect((await roomOnSaturday()).map((e) => e.id), [_meetingId]);
+
+    // Its rooms do not make it reach others: the other changes go on.
+    final renamed = await service.renameElement(
+      roomed,
+      '[dartschool test] Toezicht',
+    );
+    expect(renamed.locations.single.id, _roomId);
+
+    await service.trashMeeting(renamed);
+    expect(await roomOnSaturday(), isEmpty);
+    await expectLater(
+      service.getDetail(renamed),
+      throwsA(isA<SmartschoolPlannedElementNotFoundError>()),
+    );
+
+    expect(server.plannerPosts, [
+      _create,
+      _changeLocations,
+      _changeLocations,
+      _rename,
+      _trash,
+    ]);
+    expect(server.one(_create).body, containsPair('locations', [_sent(_room)]));
   });
 }
